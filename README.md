@@ -541,7 +541,7 @@ authkit follows semantic versioning but is pre-1.0: a minor bump (`v0.x`) may br
 
 ```sh
 make test   # go test -race ./...
-make lint   # golangci-lint v2.14.0; run `make lint-install` first
+make lint   # golangci-lint v2.15.0; run `make lint-install` first
 ```
 
 `Migrate` integration tests need a disposable PostgreSQL and are skipped unless `AUTHKIT_TEST_DATABASE_URL` is set, for example `postgres://postgres:test@127.0.0.1:55432/postgres?sslmode=disable`. Each test creates and drops its own schema.

@@ -1,5 +1,5 @@
 GOLANGCI_LINT ?= $(shell go env GOPATH)/bin/golangci-lint
-GOLANGCI_LINT_VERSION := v2.14.0
+GOLANGCI_LINT_VERSION := v2.15.0
 
 .PHONY: lint lint-install test vet cover
 
