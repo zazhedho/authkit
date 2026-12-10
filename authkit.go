@@ -77,6 +77,12 @@ func (k *Kit) Migrate(ctx context.Context) error { return migrate.Up(ctx, k.cfg.
 
 func (k *Kit) Auth() gin.HandlerFunc { return k.middleware.AuthMiddleware() }
 
+func (k *Kit) RequireAAL(level int) gin.HandlerFunc { return middleware.RequireAAL(level) }
+
+func (k *Kit) RequireFresh(maxAge time.Duration) gin.HandlerFunc {
+	return middleware.RequireFresh(maxAge)
+}
+
 // Can needs Auth before it; the superadmin bypasses it.
 func (k *Kit) Can(resource, action string) gin.HandlerFunc {
 	return k.middleware.PermissionMiddleware(resource, action)

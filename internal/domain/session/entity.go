@@ -3,6 +3,7 @@ package session
 import "time"
 
 type Session struct {
+	AAL       int    `json:"aal"`
 	SessionID string `json:"session_id"`
 	UserID    string `json:"user_id"`
 	Username  string `json:"username"`

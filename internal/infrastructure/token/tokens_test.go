@@ -79,6 +79,34 @@ func TestGenerateIncludesAccessClaims(t *testing.T) {
 	}
 }
 
+func TestPasswordTokensIncludeAuthenticationContext(t *testing.T) {
+	tokens := newTestTokens(t)
+	for name, generate := range map[string]func() (string, error){
+		"access":  func() (string, error) { return tokens.Generate("user-1", "Jane", roleViewer, time.Time{}) },
+		"refresh": func() (string, error) { return tokens.GenerateRefresh("user-1", "Jane", roleViewer, time.Time{}) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			before := time.Now().Unix()
+			raw, err := generate()
+			if err != nil {
+				t.Fatal(err)
+			}
+			claims, err := tokens.Claims(raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			amr, ok := claims["amr"].([]any)
+			if !ok || len(amr) != 1 || amr[0] != "pwd" {
+				t.Fatalf("unexpected amr: %v", claims["amr"])
+			}
+			authTime, ok := claims["auth_time"].(float64)
+			if !ok || int64(authTime) < before || int64(authTime) > time.Now().Unix() {
+				t.Fatalf("unexpected auth_time: %v", claims["auth_time"])
+			}
+		})
+	}
+}
+
 func TestGenerateExpiryFollowsAccessTTL(t *testing.T) {
 	tokens, err := New(Config{Key: testJWTKey, AppName: "test-app", AccessTTL: 2 * time.Hour, RefreshTTL: 2 * time.Hour})
 	if err != nil {

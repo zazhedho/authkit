@@ -92,6 +92,18 @@ func TestCreateSessionStoresSessionWithDerivedDeviceInfo(t *testing.T) {
 	}
 }
 
+func TestCreateSessionStartsAtAAL1(t *testing.T) {
+	repo := &sessionRepoTestDouble{}
+	svc := NewService(repo, time.Hour)
+	_, err := svc.CreateSession(context.Background(), &domainuser.Users{ID: "user-1"}, "access", "refresh", domainsession.RequestMeta{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if repo.session.AAL != 1 {
+		t.Fatalf("AAL = %d, want 1", repo.session.AAL)
+	}
+}
+
 func TestExtractDeviceInfoVariants(t *testing.T) {
 	tests := map[string]string{
 		"Mozilla/5.0 (Linux; Android 13; Pixel)":       "Android Mobile",
