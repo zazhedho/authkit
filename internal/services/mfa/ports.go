@@ -17,6 +17,7 @@ type Repository interface {
 	AdvanceStep(context.Context, string, int64) (bool, error)
 	RecordFailure(context.Context, string) (int, *time.Time, error)
 	ResetAttempts(context.Context, string) error
+	MarkUsed(context.Context, string) error
 }
 type KeyRing interface {
 	Seal([]byte, []byte) (string, error)

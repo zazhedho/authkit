@@ -152,6 +152,14 @@ func (s *Service) Confirm(ctx context.Context, user, code string) ([]string, err
 	if err != nil {
 		return nil, domainmfa.ErrOperation
 	}
+	old, err := s.deps.Repository.GetByUserAndType(ctx, user, "backup_codes")
+	if err == nil {
+		if s.deps.Repository.Delete(ctx, old.ID) != nil {
+			return nil, domainmfa.ErrOperation
+		}
+	} else if !errors.Is(err, s.deps.NotFound) {
+		return nil, domainmfa.ErrOperation
+	}
 	backup := domaincredential.Credential{UserID: user, Type: "backup_codes", Config: data}
 	if s.deps.Repository.Create(ctx, &backup) != nil {
 		return nil, domainmfa.ErrOperation
@@ -165,4 +173,107 @@ func (s *Service) Confirm(ctx context.Context, user, code string) ([]string, err
 		s.deps.Notifier.Enabled(ctx, user)
 	}
 	return codes, nil
+}
+
+func (s *Service) loginCredential(ctx context.Context, user string) (domaincredential.Credential, error) {
+	c, err := s.deps.Repository.GetByUserAndType(ctx, user, "totp")
+	if errors.Is(err, s.deps.NotFound) {
+		return c, domainmfa.ErrMFANotEnabled
+	}
+	if err != nil {
+		return c, domainmfa.ErrOperation
+	}
+	if c.ConfirmedAt == nil {
+		return c, domainmfa.ErrMFANotEnabled
+	}
+	if c.LockedUntil != nil && c.LockedUntil.After(s.deps.Clock()) {
+		return c, &domainmfa.LockedError{RetryAfter: *c.LockedUntil}
+	}
+	return c, nil
+}
+func (s *Service) attemptError(ctx context.Context, user string, err error) error {
+	if errors.Is(err, domaincredential.ErrCredentialLocked) {
+		c, e := s.deps.Repository.GetByUserAndType(ctx, user, "totp")
+		if e == nil && c.LockedUntil != nil && c.LockedUntil.After(s.deps.Clock()) {
+			return &domainmfa.LockedError{RetryAfter: *c.LockedUntil}
+		}
+	}
+	return domainmfa.ErrOperation
+}
+func (s *Service) invalid(ctx context.Context, user, id string) error {
+	_, _, err := s.deps.Repository.RecordFailure(ctx, id)
+	if err != nil {
+		return s.attemptError(ctx, user, err)
+	}
+	return domainmfa.ErrInvalidCode
+}
+func (s *Service) Verify(ctx context.Context, user, code string) error {
+	c, err := s.loginCredential(ctx, user)
+	if err != nil {
+		return err
+	}
+	var cfg secretConfig
+	if json.Unmarshal(c.Config, &cfg) != nil || cfg.Sealed == "" {
+		return domainmfa.ErrOperation
+	}
+	secret, keyID, err := s.deps.KeyRing.Open(cfg.Sealed, aad(user))
+	if err != nil {
+		return domainmfa.ErrOperation
+	}
+	step, valid := s.deps.TOTP.Verify(secret, code, s.deps.Clock())
+	if !valid {
+		return s.invalid(ctx, user, c.ID)
+	}
+	advanced, err := s.deps.Repository.AdvanceStep(ctx, c.ID, step)
+	if err != nil {
+		return domainmfa.ErrOperation
+	}
+	if !advanced {
+		return domainmfa.ErrInvalidCode
+	}
+	if err = s.deps.Repository.ResetAttempts(ctx, c.ID); err != nil {
+		return s.attemptError(ctx, user, err)
+	}
+	if s.deps.Repository.MarkUsed(ctx, c.ID) != nil {
+		return domainmfa.ErrOperation
+	}
+	if s.deps.KeyRing.NeedsRotation(keyID) {
+		if sealed, e := s.deps.KeyRing.Seal(secret, aad(user)); e == nil {
+			if next, e := json.Marshal(secretConfig{Sealed: sealed}); e == nil {
+				_, _ = s.deps.Repository.ReplaceConfig(ctx, c.ID, c.Config, next)
+			}
+		}
+	}
+	return nil
+}
+func (s *Service) VerifyBackup(ctx context.Context, user, code string) error {
+	c, err := s.loginCredential(ctx, user)
+	if err != nil {
+		return err
+	}
+	hash, valid := s.deps.BackupCodes.HashBackupCode(code)
+	if !valid {
+		return s.invalid(ctx, user, c.ID)
+	}
+	backup, err := s.deps.Repository.GetByUserAndType(ctx, user, "backup_codes")
+	if errors.Is(err, s.deps.NotFound) {
+		return s.invalid(ctx, user, c.ID)
+	}
+	if err != nil {
+		return domainmfa.ErrOperation
+	}
+	used, err := s.deps.Repository.ConsumeBackupCode(ctx, backup.ID, hash)
+	if err != nil {
+		return domainmfa.ErrOperation
+	}
+	if !used {
+		return s.invalid(ctx, user, c.ID)
+	}
+	if err = s.deps.Repository.ResetAttempts(ctx, c.ID); err != nil {
+		return s.attemptError(ctx, user, err)
+	}
+	if s.deps.Notifier != nil {
+		s.deps.Notifier.BackupCodeUsed(ctx, user)
+	}
+	return nil
 }

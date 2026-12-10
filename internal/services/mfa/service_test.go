@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -17,12 +19,16 @@ var now = time.Unix(3000, 0)
 var errFailure = errors.New("secret database failure")
 
 type fakeRepo struct {
+	mu    sync.Mutex
+	next  int
 	items map[string]domaincredential.Credential
 	fail  string
 	clock time.Time
 }
 
 func (r *fakeRepo) GetByUserAndType(_ context.Context, user, kind string) (domaincredential.Credential, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	if r.fail == "get" {
 		return domaincredential.Credential{}, errFailure
 	}
@@ -34,6 +40,8 @@ func (r *fakeRepo) GetByUserAndType(_ context.Context, user, kind string) (domai
 	return domaincredential.Credential{}, domaincredential.ErrNotFound
 }
 func (r *fakeRepo) Create(_ context.Context, c *domaincredential.Credential) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	if r.fail == "create_"+c.Type {
 		return errFailure
 	}
@@ -42,11 +50,14 @@ func (r *fakeRepo) Create(_ context.Context, c *domaincredential.Credential) err
 			return errFailure
 		}
 	}
-	c.ID = fmt.Sprint(len(r.items) + 1)
+	r.next++
+	c.ID = fmt.Sprint(r.next)
 	r.items[c.ID] = *c
 	return nil
 }
 func (r *fakeRepo) Confirm(_ context.Context, id string) (bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	if r.fail == "confirm" {
 		return false, errFailure
 	}
@@ -59,6 +70,8 @@ func (r *fakeRepo) Confirm(_ context.Context, id string) (bool, error) {
 	return true, nil
 }
 func (r *fakeRepo) Delete(_ context.Context, id string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	if r.fail == "delete" {
 		return errFailure
 	}
@@ -66,6 +79,8 @@ func (r *fakeRepo) Delete(_ context.Context, id string) error {
 	return nil
 }
 func (r *fakeRepo) ReplaceConfig(_ context.Context, id string, old, next []byte) (bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	if r.fail == "replace" {
 		return false, errFailure
 	}
@@ -78,6 +93,8 @@ func (r *fakeRepo) ReplaceConfig(_ context.Context, id string, old, next []byte)
 	return true, nil
 }
 func (r *fakeRepo) ConsumeBackupCode(_ context.Context, id, hash string) (bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	c, ok := r.items[id]
 	if !ok {
 		return false, nil
@@ -99,6 +116,8 @@ func (r *fakeRepo) ConsumeBackupCode(_ context.Context, id, hash string) (bool, 
 	return false, nil
 }
 func (r *fakeRepo) AdvanceStep(_ context.Context, id string, step int64) (bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	if r.fail == "advance" {
 		return false, errFailure
 	}
@@ -111,6 +130,8 @@ func (r *fakeRepo) AdvanceStep(_ context.Context, id string, step int64) (bool, 
 	return true, nil
 }
 func (r *fakeRepo) RecordFailure(_ context.Context, id string) (int, *time.Time, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	if r.fail == "failure" {
 		return 0, nil, errFailure
 	}
@@ -128,6 +149,8 @@ func (r *fakeRepo) RecordFailure(_ context.Context, id string) (int, *time.Time,
 	return c.FailedAttempts, c.LockedUntil, nil
 }
 func (r *fakeRepo) ResetAttempts(_ context.Context, id string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	if r.fail == "reset" {
 		return errFailure
 	}
@@ -144,10 +167,14 @@ func (r *fakeRepo) ResetAttempts(_ context.Context, id string) error {
 	return nil
 }
 
-type fakeKeys struct{ fail bool }
+type fakeKeys struct {
+	fail     bool
+	rotate   bool
+	sealFail bool
+}
 
 func (k *fakeKeys) Seal(p, a []byte) (string, error) {
-	if k.fail {
+	if k.fail || k.sealFail {
 		return "", errFailure
 	}
 	return string(a) + "|sealed", nil
@@ -158,7 +185,7 @@ func (k *fakeKeys) Open(s string, a []byte) ([]byte, string, error) {
 	}
 	return []byte("secret"), "key", nil
 }
-func (*fakeKeys) NeedsRotation(string) bool { return false }
+func (k *fakeKeys) NeedsRotation(string) bool { return k.rotate }
 
 type fakeTOTP struct{}
 
@@ -179,7 +206,15 @@ func (fakeBackup) GenerateBackupCodes(n int) ([]string, []string, error) {
 	}
 	return p, h, nil
 }
-func (fakeBackup) HashBackupCode(string) (string, bool) { return "hash", true }
+func (fakeBackup) HashBackupCode(code string) (string, bool) {
+	if code == "malformed" {
+		return "", false
+	}
+	if code == "code0" {
+		return "hash0", true
+	}
+	return "missing", true
+}
 
 type fakeNotifier struct{ enabled int }
 
@@ -292,5 +327,169 @@ func TestDecryptionAndRepositoryErrorsFailClosed(t *testing.T) {
 	r.fail = "get"
 	if _, e := s.Enabled(ctx, "user"); !errors.Is(e, domainmfa.ErrOperation) {
 		t.Fatal(e)
+	}
+}
+
+func TestConfirmReplacesOrphanBackup(t *testing.T) {
+	s, r, _, _ := fixture(t)
+	ctx := context.Background()
+	_, _, _ = s.Setup(ctx, "user", "account")
+	orphan := domaincredential.Credential{UserID: "user", Type: "backup_codes", Config: []byte(`{"hashes":["old"]}`)}
+	if err := r.Create(ctx, &orphan); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Confirm(ctx, "user", "123456"); err != nil {
+		t.Fatal(err)
+	}
+	b, err := r.GetByUserAndType(ctx, "user", "backup_codes")
+	var cfg backupConfig
+	if err != nil || json.Unmarshal(b.Config, &cfg) != nil || len(cfg.Hashes) != 10 || cfg.Hashes[0] != "hash0" || len(r.items) != 2 {
+		t.Fatal("orphan backup not replaced", err)
+	}
+}
+
+func (r *fakeRepo) MarkUsed(_ context.Context, _ string) error {
+	if r.fail == "mark" {
+		return errFailure
+	}
+	return nil
+}
+
+type loginVerifier interface {
+	Verify(context.Context, string, string) error
+	VerifyBackup(context.Context, string, string) error
+}
+
+func verifier(t *testing.T, s *Service) loginVerifier {
+	t.Helper()
+	v, ok := any(s).(loginVerifier)
+	if !ok {
+		t.Fatal("login verification methods missing")
+	}
+	return v
+}
+func confirmedFixture(t *testing.T) (*Service, *fakeRepo, *fakeKeys) {
+	t.Helper()
+	s, r, k, _ := fixture(t)
+	ctx := context.Background()
+	if _, _, err := s.Setup(ctx, "user", "account"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Confirm(ctx, "user", "123456"); err != nil {
+		t.Fatal(err)
+	}
+	c, _ := r.GetByUserAndType(ctx, "user", "totp")
+	c.LastUsedStep = 0
+	r.items[c.ID] = c
+	return s, r, k
+}
+func TestVerifyConcurrentTOTP(t *testing.T) {
+	s, _, _ := confirmedFixture(t)
+	v := verifier(t, s)
+	var success atomic.Int32
+	var wg sync.WaitGroup
+	for i := 0; i < 20; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if v.Verify(context.Background(), "user", "123456") == nil {
+				success.Add(1)
+			}
+		}()
+	}
+	wg.Wait()
+	if success.Load() != 1 {
+		t.Fatalf("successes: %d", success.Load())
+	}
+}
+func TestVerifyConcurrentBackup(t *testing.T) {
+	s, _, _ := confirmedFixture(t)
+	v := verifier(t, s)
+	var success atomic.Int32
+	var wg sync.WaitGroup
+	for i := 0; i < 20; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if v.VerifyBackup(context.Background(), "user", "code0") == nil {
+				success.Add(1)
+			}
+		}()
+	}
+	wg.Wait()
+	if success.Load() != 1 {
+		t.Fatalf("successes: %d", success.Load())
+	}
+}
+func TestVerifySharedLockAndExpiry(t *testing.T) {
+	s, r, _ := confirmedFixture(t)
+	v := verifier(t, s)
+	ctx := context.Background()
+	var wg sync.WaitGroup
+	var invalid atomic.Int32
+	var lockedCount atomic.Int32
+	for i := 0; i < 20; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			err := v.VerifyBackup(ctx, "user", "malformed")
+			if errors.Is(err, domainmfa.ErrInvalidCode) {
+				invalid.Add(1)
+			}
+			if errors.Is(err, domainmfa.ErrMFALocked) {
+				lockedCount.Add(1)
+			}
+		}()
+	}
+	wg.Wait()
+	if invalid.Load() != 1 || lockedCount.Load() != 19 {
+		t.Fatalf("invalid: %d, locked: %d", invalid.Load(), lockedCount.Load())
+	}
+	for _, err := range []error{v.Verify(ctx, "user", "123456"), v.VerifyBackup(ctx, "user", "code0")} {
+		var locked *domainmfa.LockedError
+		if !errors.As(err, &locked) || !locked.RetryAfter.Equal(now.Add(time.Second)) {
+			t.Fatal(err)
+		}
+	}
+	r.clock = r.clock.Add(time.Second)
+	if err := v.VerifyBackup(ctx, "user", "code0"); err != nil {
+		t.Fatal(err)
+	}
+}
+func TestVerifyFailsClosed(t *testing.T) {
+	s, r, k := confirmedFixture(t)
+	v := verifier(t, s)
+	ctx := context.Background()
+	if err := v.Verify(ctx, "missing", "123456"); !errors.Is(err, domainmfa.ErrMFANotEnabled) {
+		t.Fatal(err)
+	}
+	k.fail = true
+	if err := v.Verify(ctx, "user", "123456"); !errors.Is(err, domainmfa.ErrOperation) {
+		t.Fatal(err)
+	}
+	k.fail = false
+	r.fail = "get"
+	if err := v.VerifyBackup(ctx, "user", "code0"); !errors.Is(err, domainmfa.ErrOperation) {
+		t.Fatal(err)
+	}
+}
+
+func TestVerifyRotationFailureDoesNotReject(t *testing.T) {
+	s, _, k := confirmedFixture(t)
+	k.rotate = true
+	k.sealFail = true
+	if err := verifier(t, s).Verify(context.Background(), "user", "123456"); err != nil {
+		t.Fatal(err)
+	}
+}
+func TestVerifyRepositoryFailuresFailClosed(t *testing.T) {
+	for _, stage := range []string{"advance", "reset", "mark"} {
+		t.Run(stage, func(t *testing.T) {
+			s, r, _ := confirmedFixture(t)
+			r.fail = stage
+			if err := verifier(t, s).Verify(context.Background(), "user", "123456"); !errors.Is(err, domainmfa.ErrOperation) {
+				t.Fatal(err)
+			}
+		})
 	}
 }
