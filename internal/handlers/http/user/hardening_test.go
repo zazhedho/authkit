@@ -239,14 +239,22 @@ func TestStopImpersonationFailsWhenTheTokenCannotBeRevoked(t *testing.T) {
 func TestUserAuditSnapshotIsAnAllowList(t *testing.T) {
 	u := domainuser.Users{ID: "1", Name: "N", Email: "e@example.test", Phone: "628", Role: "viewer",
 		LastLoginIP: "10.0.0.1", LastLoginUserAgent: "ua", Metadata: map[string]any{"secret": "x"}, Password: "hash"}
+	username := "sample"
+	u.Username = &username
 	got := userSnapshot(u)
+	if got["username"] != u.Username {
+		t.Fatal("username missing from audit snapshot")
+	}
+	if dtouser.NewResponse(u, false).Username == nil || *dtouser.NewResponse(u, false).Username != username {
+		t.Fatal("username missing from response")
+	}
 	for _, banned := range []string{"last_login_ip", "last_login_user_agent", "metadata", "password"} {
 		if _, ok := got[banned]; ok {
 			t.Errorf("snapshot contains %q", banned)
 		}
 	}
-	if len(got) != 5 {
-		t.Errorf("snapshot = %v, want id, name, email, phone, role", got)
+	if len(got) != 6 {
+		t.Errorf("snapshot = %v, want id, name, email, phone, username, role", got)
 	}
 	upd := updateSnapshot(dtouser.Update{Name: "N", CurrentPassword: "secret"})
 	if _, ok := upd["current_password"]; ok {

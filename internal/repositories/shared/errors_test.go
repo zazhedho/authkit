@@ -4,6 +4,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/redis/go-redis/v9"
 	"github.com/zazhedho/gokit"
 	"gorm.io/gorm"
@@ -68,5 +69,17 @@ func TestGormMapsGokitNotFoundFromWrites(t *testing.T) {
 	got := Gorm(gokit.ErrNotFound, errMissing, errDup)
 	if !errors.Is(got, errMissing) || !errors.Is(got, gokit.ErrNotFound) {
 		t.Fatalf("a write that matched no row must map to the domain error, got %v", got)
+	}
+}
+
+func TestGormMapsUniqueViolationFromTheDriver(t *testing.T) {
+	driverErr := &pgconn.PgError{Code: "23505", Message: "duplicate key value"}
+	got := Gorm(driverErr, errMissing, errDup)
+	if !errors.Is(got, errDup) || !errors.Is(got, driverErr) {
+		t.Fatalf("expected domain and driver errors in chain, got %v", got)
+	}
+	other := &pgconn.PgError{Code: "23503"}
+	if errors.Is(Gorm(other, errMissing, errDup), errDup) {
+		t.Fatal("only unique violations map to the duplicate error")
 	}
 }

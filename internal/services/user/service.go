@@ -35,38 +35,41 @@ type Service struct {
 	GoogleVerifier GoogleVerifier
 	// PhoneLogin lets a user sign in with a phone number. Phone numbers are
 	// not verified, so it is off by default.
-	PhoneLogin bool
+	PhoneLogin        bool
+	ReservedUsernames []string
 	// NewID makes record ids; nil uses a UUID v7.
 	NewID func() string
 }
 
 // Options carries the explicit configuration of Service.
 type Options struct {
-	Tokens          TokenIssuer
-	DefaultRole     string
-	GoogleClientIDs []string
-	GoogleVerifier  GoogleVerifier
-	PhoneLogin      bool
-	PermissionCache PermissionCache
-	Sessions        SessionRevoker
+	Tokens            TokenIssuer
+	DefaultRole       string
+	GoogleClientIDs   []string
+	GoogleVerifier    GoogleVerifier
+	PhoneLogin        bool
+	ReservedUsernames []string
+	PermissionCache   PermissionCache
+	Sessions          SessionRevoker
 	// NewID makes record ids; nil uses a UUID v7.
 	NewID func() string
 }
 
 func NewService(userRepo Repository, blacklistRepo TokenRevocations, roleRepo RoleRepository, permissionRepo PermissionRepository, opts Options) *Service {
 	return &Service{
-		UserRepo:        userRepo,
-		BlacklistRepo:   blacklistRepo,
-		RoleRepo:        roleRepo,
-		PermissionRepo:  permissionRepo,
-		PermissionCache: opts.PermissionCache,
-		sessions:        opts.Sessions,
-		Tokens:          opts.Tokens,
-		DefaultRole:     opts.DefaultRole,
-		GoogleClientIDs: opts.GoogleClientIDs,
-		GoogleVerifier:  opts.GoogleVerifier,
-		PhoneLogin:      opts.PhoneLogin,
-		NewID:           opts.NewID,
+		UserRepo:          userRepo,
+		BlacklistRepo:     blacklistRepo,
+		RoleRepo:          roleRepo,
+		PermissionRepo:    permissionRepo,
+		PermissionCache:   opts.PermissionCache,
+		sessions:          opts.Sessions,
+		Tokens:            opts.Tokens,
+		DefaultRole:       opts.DefaultRole,
+		GoogleClientIDs:   opts.GoogleClientIDs,
+		GoogleVerifier:    opts.GoogleVerifier,
+		PhoneLogin:        opts.PhoneLogin,
+		ReservedUsernames: opts.ReservedUsernames,
+		NewID:             opts.NewID,
 	}
 }
 
@@ -89,6 +92,10 @@ func (s *Service) defaultRole() string {
 
 // RegisterUser registers the user.
 func (s *Service) RegisterUser(ctx context.Context, req dtouser.Register) (domainuser.Users, error) {
+	username, err := s.normalizeUsername(req.Username)
+	if err != nil {
+		return domainuser.Users{}, err
+	}
 	phone := domainuser.NormalizePhoneTo62(req.Phone)
 	email := domainuser.SanitizeEmail(req.Email)
 
@@ -123,6 +130,7 @@ func (s *Service) RegisterUser(ctx context.Context, req dtouser.Register) (domai
 
 	data := domainuser.Users{
 		ID:                s.newID(),
+		Username:          username,
 		Name:              serviceshared.TitleCase(serviceshared.CleanText(req.Name)),
 		Phone:             phone,
 		Email:             email,
@@ -144,6 +152,10 @@ func (s *Service) RegisterUser(ctx context.Context, req dtouser.Register) (domai
 }
 
 func (s *Service) AdminCreateUser(ctx context.Context, actor domainauth.Actor, req dtouser.AdminCreateUser) (domainuser.Users, error) {
+	username, err := s.normalizeUsername(req.Username)
+	if err != nil {
+		return domainuser.Users{}, err
+	}
 	phone := domainuser.NormalizePhoneTo62(req.Phone)
 	email := domainuser.SanitizeEmail(req.Email)
 
@@ -182,6 +194,7 @@ func (s *Service) AdminCreateUser(ctx context.Context, actor domainauth.Actor, r
 
 	data := domainuser.Users{
 		ID:                s.newID(),
+		Username:          username,
 		Name:              serviceshared.TitleCase(serviceshared.CleanText(req.Name)),
 		Phone:             phone,
 		Email:             email,
@@ -447,6 +460,23 @@ func (s *Service) Update(ctx context.Context, actor domainauth.Actor, id string,
 	if req.Name != "" {
 		data.Name = serviceshared.TitleCase(serviceshared.CleanText(req.Name))
 		fields["name"] = data.Name
+	}
+
+	if req.Username != "" {
+		username, err := s.normalizeUsername(req.Username)
+		if err != nil {
+			return domainuser.Users{}, err
+		}
+		if username == nil {
+			return domainuser.Users{}, domainuser.ErrInvalidUsername
+		}
+		if data.Username == nil || *data.Username != *username {
+			if err := s.requireOwnPassword(true, data, req.CurrentPassword); err != nil {
+				return domainuser.Users{}, err
+			}
+			data.Username = username
+			fields["username"] = *username
+		}
 	}
 
 	if req.Phone != "" {

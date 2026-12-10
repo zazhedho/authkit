@@ -12,6 +12,7 @@ func (Users) TableName() string {
 
 type Users struct {
 	ID                 string     `json:"id" gorm:"column:id;primaryKey"`
+	Username           *string    `json:"username,omitempty" gorm:"column:username"`
 	Name               string     `json:"name" gorm:"column:name"`
 	Email              string     `json:"email,omitempty" gorm:"column:email"`
 	Phone              string     `json:"phone,omitempty" gorm:"column:phone"`

@@ -485,6 +485,7 @@ List endpoints take `page`, `limit`, `search`, `order_by`, `order_direction` and
 | `SessionMaxLifetime` | `SESSION_MAX_LIFETIME_HOURS` | 720h (30 days) | no |
 | `FailClosedLimiters` | `LIMITER_FAIL_CLOSED` | false (fail open) | no |
 | `PhoneLogin` | `LOGIN_WITH_PHONE` | false | no |
+| `ReservedUsernames` | — | none | no |
 | `DefaultRole` | none | `viewer` | no (not `superadmin` or `admin`) |
 | `GoogleClientIDs` | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_IDS` (comma list) | none (Google login off) | no |
 | `EmailAppName` | `AUTH_EMAIL_APP_NAME` | `AppName` | no |

@@ -350,6 +350,7 @@ func TestRegisterUserNormalizesEmailToLowercase(t *testing.T) {
 	}
 
 	user, err := service.RegisterUser(context.Background(), dtouser.Register{
+		Username: "  Sample_  ",
 		Name:     "Jane Doe",
 		Email:    "Jane.Doe@Example.COM",
 		Phone:    "08123456789",
@@ -359,6 +360,9 @@ func TestRegisterUserNormalizesEmailToLowercase(t *testing.T) {
 		t.Fatalf("expected success, got %v", err)
 	}
 
+	if user.Username == nil || *user.Username != "sample_" {
+		t.Fatalf("username = %v", user.Username)
+	}
 	if user.Email != "jane.doe@example.com" {
 		t.Fatalf("expected normalized lowercase email, got %s", user.Email)
 	}
@@ -378,6 +382,7 @@ func TestAdminCreateUserNormalizesEmailToLowercase(t *testing.T) {
 	}
 
 	user, err := service.AdminCreateUser(context.Background(), authActor("creator-1", "Admin User", domainuser.RoleAdmin, "users:assign_role"), dtouser.AdminCreateUser{
+		Username: "  Sample_  ",
 		Name:     "Jane Doe",
 		Email:    "Jane.Doe@Example.COM",
 		Phone:    "08123456789",
@@ -388,6 +393,9 @@ func TestAdminCreateUserNormalizesEmailToLowercase(t *testing.T) {
 		t.Fatalf("expected success, got %v", err)
 	}
 
+	if user.Username == nil || *user.Username != "sample_" {
+		t.Fatalf("username = %v", user.Username)
+	}
 	if user.Email != "jane.doe@example.com" {
 		t.Fatalf("expected normalized lowercase email, got %s", user.Email)
 	}
