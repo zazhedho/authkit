@@ -261,3 +261,45 @@ func TestCredentialCreateMapsDuplicate(t *testing.T) {
 		}
 	}
 }
+
+type typedDeleter interface {
+	DeleteByUserAndTypes(context.Context, string, ...string) (int64, error)
+}
+
+func TestDeleteByUserAndTypes(t *testing.T) {
+	for _, state := range []string{"deleted", "none", "error"} {
+		t.Run(state, func(t *testing.T) {
+			db, mock := testutil.NewMockDB(t)
+			d, ok := any(NewRepository(db)).(typedDeleter)
+			if !ok {
+				t.Fatal("typed delete unavailable")
+			}
+			q := mock.ExpectExec(`DELETE FROM user_credentials WHERE user_id = .* AND type IN`).WithArgs("user", "totp", "backup_codes")
+			switch state {
+			case "error":
+				q.WillReturnError(errors.New("private SQL"))
+			case "deleted":
+				q.WillReturnResult(sqlmock.NewResult(0, 2))
+			default:
+				q.WillReturnResult(sqlmock.NewResult(0, 0))
+			}
+			n, err := d.DeleteByUserAndTypes(t.Context(), "user", "totp", "backup_codes")
+			if state == "error" {
+				if err == nil || strings.Contains(err.Error(), "private") {
+					t.Fatal(err)
+				}
+			} else if err != nil || n != int64(2*btoiRepo(state == "deleted")) {
+				t.Fatal(n, err)
+			}
+			if err := mock.ExpectationsWereMet(); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+func btoiRepo(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}

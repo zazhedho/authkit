@@ -19,11 +19,12 @@ var now = time.Unix(3000, 0)
 var errFailure = errors.New("secret database failure")
 
 type fakeRepo struct {
-	mu    sync.Mutex
-	next  int
-	items map[string]domaincredential.Credential
-	fail  string
-	clock time.Time
+	mu                             sync.Mutex
+	next                           int
+	items                          map[string]domaincredential.Credential
+	fail                           string
+	clock                          time.Time
+	beforeReplace, continueReplace chan struct{}
 }
 
 func (r *fakeRepo) GetByUserAndType(_ context.Context, user, kind string) (domaincredential.Credential, error) {
@@ -34,6 +35,7 @@ func (r *fakeRepo) GetByUserAndType(_ context.Context, user, kind string) (domai
 	}
 	for _, c := range r.items {
 		if c.UserID == user && c.Type == kind {
+			c.Config = bytes.Clone(c.Config)
 			return c, nil
 		}
 	}
@@ -78,7 +80,29 @@ func (r *fakeRepo) Delete(_ context.Context, id string) error {
 	delete(r.items, id)
 	return nil
 }
+func (r *fakeRepo) DeleteByUserAndTypes(_ context.Context, user string, types ...string) (int64, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.fail == "delete_types" {
+		return 0, errFailure
+	}
+	var n int64
+	for id, c := range r.items {
+		for _, kind := range types {
+			if c.UserID == user && c.Type == kind {
+				delete(r.items, id)
+				n++
+				break
+			}
+		}
+	}
+	return n, nil
+}
 func (r *fakeRepo) ReplaceConfig(_ context.Context, id string, old, next []byte) (bool, error) {
+	if r.beforeReplace != nil {
+		close(r.beforeReplace)
+		<-r.continueReplace
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.fail == "replace" {
@@ -88,7 +112,7 @@ func (r *fakeRepo) ReplaceConfig(_ context.Context, id string, old, next []byte)
 	if !ok || !bytes.Equal(c.Config, old) {
 		return false, nil
 	}
-	c.Config = next
+	c.Config = bytes.Clone(next)
 	r.items[id] = c
 	return true, nil
 }
@@ -210,18 +234,22 @@ func (fakeBackup) HashBackupCode(code string) (string, bool) {
 	if code == "malformed" {
 		return "", false
 	}
+	if code == "oldcode" {
+		return "oldhash", true
+	}
 	if code == "code0" {
 		return "hash0", true
 	}
 	return "missing", true
 }
 
-type fakeNotifier struct{ enabled int }
+type fakeNotifier struct{ enabled, disabled, reset, regenerated int }
 
-func (n *fakeNotifier) Enabled(context.Context, string)      { n.enabled++ }
-func (*fakeNotifier) Disabled(context.Context, string)       {}
-func (*fakeNotifier) Reset(context.Context, string)          {}
-func (*fakeNotifier) BackupCodeUsed(context.Context, string) {}
+func (n *fakeNotifier) Enabled(context.Context, string)                { n.enabled++ }
+func (n *fakeNotifier) Disabled(context.Context, string)               { n.disabled++ }
+func (n *fakeNotifier) Reset(context.Context, string)                  { n.reset++ }
+func (n *fakeNotifier) BackupCodesRegenerated(context.Context, string) { n.regenerated++ }
+func (*fakeNotifier) BackupCodeUsed(context.Context, string)           {}
 func fixture(t *testing.T) (*Service, *fakeRepo, *fakeKeys, *fakeNotifier) {
 	t.Helper()
 	r := &fakeRepo{items: map[string]domaincredential.Credential{}, clock: now}
@@ -491,5 +519,169 @@ func TestVerifyRepositoryFailuresFailClosed(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
+	}
+}
+
+type finalService interface {
+	RegenerateBackupCodes(context.Context, string) ([]string, error)
+	Disable(context.Context, string) error
+	Reset(context.Context, string) error
+}
+
+func final(t *testing.T, s *Service) finalService {
+	t.Helper()
+	v, ok := any(s).(finalService)
+	if !ok {
+		t.Fatal("MFA lifecycle methods unavailable")
+	}
+	return v
+}
+func TestRegenerateBackupCodes(t *testing.T) {
+	for _, missing := range []bool{false, true} {
+		t.Run(fmt.Sprint("missing_backup=", missing), func(t *testing.T) {
+			s, r, _ := confirmedFixture(t)
+			ctx := context.Background()
+			old, _ := r.GetByUserAndType(ctx, "user", "backup_codes")
+			if missing {
+				_ = r.Delete(ctx, old.ID)
+			} else {
+				old.Config = []byte(`{"hashes":["old"]}`)
+				r.items[old.ID] = old
+			}
+			codes, err := final(t, s).RegenerateBackupCodes(ctx, "user")
+			if err != nil || len(codes) != 10 {
+				t.Fatalf("codes count=%d error=%v", len(codes), err)
+			}
+			b, err := r.GetByUserAndType(ctx, "user", "backup_codes")
+			var cfg backupConfig
+			if err != nil || json.Unmarshal(b.Config, &cfg) != nil || len(cfg.Hashes) != 10 || cfg.Hashes[0] != "hash0" {
+				t.Fatal("backup not replaced", err)
+			}
+			n := s.deps.Notifier.(*fakeNotifier)
+			if n.regenerated != 1 || n.enabled != 1 {
+				t.Fatal("wrong notifications")
+			}
+		})
+	}
+}
+func TestRegenerateRequiresConfirmed(t *testing.T) {
+	s, _, _, _ := fixture(t)
+	ctx := context.Background()
+	v := final(t, s)
+	for i := 0; i < 2; i++ {
+		if _, err := v.RegenerateBackupCodes(ctx, "user"); !errors.Is(err, domainmfa.ErrMFANotEnabled) {
+			t.Fatal(err)
+		}
+		_, _, _ = s.Setup(ctx, "user", "account")
+	}
+}
+func TestRegenerateCASFailure(t *testing.T) {
+	s, r, _ := confirmedFixture(t)
+	r.fail = "replace"
+	if codes, err := final(t, s).RegenerateBackupCodes(context.Background(), "user"); !errors.Is(err, domainmfa.ErrOperation) || codes != nil {
+		t.Fatal(err)
+	}
+}
+func TestDisableAndResetPreserveOtherCredentials(t *testing.T) {
+	for _, action := range []string{"disable", "reset"} {
+		t.Run(action, func(t *testing.T) {
+			s, r, _ := confirmedFixture(t)
+			ctx := context.Background()
+			for _, c := range []*domaincredential.Credential{{UserID: "user", Type: "oidc"}, {UserID: "other", Type: "totp"}} {
+				if err := r.Create(ctx, c); err != nil {
+					t.Fatal(err)
+				}
+			}
+			v := final(t, s)
+			call := v.Disable
+			if action == "reset" {
+				call = v.Reset
+			}
+			if err := call(ctx, "user"); err != nil {
+				t.Fatal(err)
+			}
+			for _, kind := range []string{"totp", "backup_codes"} {
+				if _, err := r.GetByUserAndType(ctx, "user", kind); !errors.Is(err, domaincredential.ErrNotFound) {
+					t.Fatal(kind, err)
+				}
+			}
+			for _, pair := range [][2]string{{"user", "oidc"}, {"other", "totp"}} {
+				if _, err := r.GetByUserAndType(ctx, pair[0], pair[1]); err != nil {
+					t.Fatal(err)
+				}
+			}
+			n := s.deps.Notifier.(*fakeNotifier)
+			if n.disabled != btoi(action == "disable") || n.reset != btoi(action == "reset") {
+				t.Fatal("wrong notifications")
+			}
+			if err := call(ctx, "user"); !errors.Is(err, domainmfa.ErrMFANotEnabled) {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+func btoi(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+func TestRegenerateRacesOldBackupConsumption(t *testing.T) {
+	s, r, _ := confirmedFixture(t)
+	ctx := context.Background()
+	old, _ := r.GetByUserAndType(ctx, "user", "backup_codes")
+	old.Config = []byte(`{"hashes":["oldhash"]}`)
+	r.items[old.ID] = old
+	v := final(t, s)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	var regenErr error
+	wg.Add(2)
+	go func() { defer wg.Done(); <-start; _, regenErr = v.RegenerateBackupCodes(ctx, "user") }()
+	go func() { defer wg.Done(); <-start; _ = s.VerifyBackup(ctx, "user", "oldcode") }()
+	close(start)
+	wg.Wait()
+	if regenErr != nil && !errors.Is(regenErr, domainmfa.ErrOperation) {
+		t.Fatal(regenErr)
+	}
+	if regenErr == nil {
+		r.clock = r.clock.Add(time.Second)
+		if err := s.VerifyBackup(ctx, "user", "oldcode"); !errors.Is(err, domainmfa.ErrInvalidCode) {
+			t.Fatalf("old code: %v", err)
+		}
+		b, err := r.GetByUserAndType(ctx, "user", "backup_codes")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var cfg backupConfig
+		_ = json.Unmarshal(b.Config, &cfg)
+		for _, h := range cfg.Hashes {
+			if h == "oldhash" {
+				t.Fatal("old code still accepted")
+			}
+		}
+	}
+}
+
+func TestRegenerateFailsWhenOldCodeConsumedBeforeCAS(t *testing.T) {
+	s, r, _ := confirmedFixture(t)
+	ctx := context.Background()
+	b, err := r.GetByUserAndType(ctx, "user", "backup_codes")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.Config = []byte(`{"hashes":["oldhash"]}`)
+	r.items[b.ID] = b
+	r.beforeReplace = make(chan struct{})
+	r.continueReplace = make(chan struct{})
+	result := make(chan error, 1)
+	go func() { _, err := final(t, s).RegenerateBackupCodes(ctx, "user"); result <- err }()
+	<-r.beforeReplace
+	if err := s.VerifyBackup(ctx, "user", "oldcode"); err != nil {
+		t.Fatal(err)
+	}
+	close(r.continueReplace)
+	if err := <-result; !errors.Is(err, domainmfa.ErrOperation) {
+		t.Fatal(err)
 	}
 }

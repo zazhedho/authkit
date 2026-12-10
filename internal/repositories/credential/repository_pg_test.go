@@ -298,3 +298,22 @@ func TestPostgresBackupCodeConsumedOnce(t *testing.T) {
 		t.Fatalf("deleted lookup: %v", err)
 	}
 }
+
+func TestPostgresDeleteByUserAndTypesPreservesOtherCredentials(t *testing.T) {
+	_, repo, user := credentialPostgres(t)
+	for _, kind := range []string{"totp", "backup_codes", "oidc"} {
+		createCredential(t, repo, user, kind, "")
+	}
+	d, ok := any(repo).(typedDeleter)
+	if !ok {
+		t.Fatal("typed delete unavailable")
+	}
+	n, err := d.DeleteByUserAndTypes(t.Context(), user, "totp", "backup_codes")
+	if err != nil || n != 2 {
+		t.Fatal(n, err)
+	}
+	items, err := repo.ListByUser(t.Context(), user)
+	if err != nil || len(items) != 1 || items[0].Type != "oidc" {
+		t.Fatal(items, err)
+	}
+}

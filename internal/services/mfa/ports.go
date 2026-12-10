@@ -12,6 +12,7 @@ type Repository interface {
 	Create(context.Context, *domaincredential.Credential) error
 	Confirm(context.Context, string) (bool, error)
 	Delete(context.Context, string) error
+	DeleteByUserAndTypes(context.Context, string, ...string) (int64, error)
 	ReplaceConfig(context.Context, string, []byte, []byte) (bool, error)
 	ConsumeBackupCode(context.Context, string, string) (bool, error)
 	AdvanceStep(context.Context, string, int64) (bool, error)
@@ -39,4 +40,5 @@ type Notifier interface {
 	Disabled(context.Context, string)
 	Reset(context.Context, string)
 	BackupCodeUsed(context.Context, string)
+	BackupCodesRegenerated(context.Context, string)
 }

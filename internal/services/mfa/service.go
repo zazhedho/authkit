@@ -277,3 +277,72 @@ func (s *Service) VerifyBackup(ctx context.Context, user, code string) error {
 	}
 	return nil
 }
+
+func (s *Service) RegenerateBackupCodes(ctx context.Context, user string) ([]string, error) {
+	credential, err := s.deps.Repository.GetByUserAndType(ctx, user, "totp")
+	if errors.Is(err, s.deps.NotFound) {
+		return nil, domainmfa.ErrMFANotEnabled
+	}
+	if err != nil {
+		return nil, domainmfa.ErrOperation
+	}
+	if credential.ConfirmedAt == nil {
+		return nil, domainmfa.ErrMFANotEnabled
+	}
+	backup, err := s.deps.Repository.GetByUserAndType(ctx, user, "backup_codes")
+	exists := err == nil
+	if err != nil && !errors.Is(err, s.deps.NotFound) {
+		return nil, domainmfa.ErrOperation
+	}
+	codes, hashes, err := s.deps.BackupCodes.GenerateBackupCodes(10)
+	if err != nil || len(codes) != 10 || len(hashes) != 10 {
+		return nil, domainmfa.ErrOperation
+	}
+	config, err := json.Marshal(backupConfig{Hashes: hashes})
+	if err != nil {
+		return nil, domainmfa.ErrOperation
+	}
+	if exists {
+		ok, err := s.deps.Repository.ReplaceConfig(ctx, backup.ID, backup.Config, config)
+		if err != nil || !ok {
+			return nil, domainmfa.ErrOperation
+		}
+	} else {
+		backup = domaincredential.Credential{UserID: user, Type: "backup_codes", Config: config}
+		if s.deps.Repository.Create(ctx, &backup) != nil {
+			return nil, domainmfa.ErrOperation
+		}
+	}
+	if s.deps.Notifier != nil {
+		s.deps.Notifier.BackupCodesRegenerated(ctx, user)
+	}
+	return codes, nil
+}
+func (s *Service) Disable(ctx context.Context, user string) error {
+	if err := s.deleteCredentials(ctx, user); err != nil {
+		return err
+	}
+	if s.deps.Notifier != nil {
+		s.deps.Notifier.Disabled(ctx, user)
+	}
+	return nil
+}
+func (s *Service) Reset(ctx context.Context, user string) error {
+	if err := s.deleteCredentials(ctx, user); err != nil {
+		return err
+	}
+	if s.deps.Notifier != nil {
+		s.deps.Notifier.Reset(ctx, user)
+	}
+	return nil
+}
+func (s *Service) deleteCredentials(ctx context.Context, user string) error {
+	count, err := s.deps.Repository.DeleteByUserAndTypes(ctx, user, "totp", "backup_codes")
+	if err != nil {
+		return domainmfa.ErrOperation
+	}
+	if count == 0 {
+		return domainmfa.ErrMFANotEnabled
+	}
+	return nil
+}

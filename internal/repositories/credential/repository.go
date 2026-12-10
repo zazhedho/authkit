@@ -77,6 +77,17 @@ func (r *Repository) DeleteByUser(ctx context.Context, userID string) error {
 	return nil
 }
 
+func (r *Repository) DeleteByUserAndTypes(ctx context.Context, userID string, types ...string) (int64, error) {
+	if len(types) == 0 {
+		return 0, nil
+	}
+	result := r.db.WithContext(ctx).Exec(`DELETE FROM user_credentials WHERE user_id = ? AND type IN ?`, userID, types)
+	if result.Error != nil {
+		return 0, errCredentialOperation
+	}
+	return result.RowsAffected, nil
+}
+
 func (r *Repository) RecordFailure(ctx context.Context, id string) (int, *time.Time, error) {
 	var state struct {
 		FailedAttempts int
