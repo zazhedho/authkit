@@ -34,6 +34,7 @@ type Driver struct {
 
 // User is a user row the fake driver can serve.
 type User struct {
+	MFAEnabled   bool
 	ID           string
 	Email        string
 	Role         string
@@ -98,11 +99,20 @@ var answerRules = []answerRule{
 	{contains("select role_id, role"), (*Driver).replyRoleOfUser},
 	{contains("from permissions p"), (*Driver).replyPermissions},
 	{contains(`from "app_configs"`), (*Driver).replyConfig},
+	{contains(`from user_credentials`), (*Driver).replyCredential},
 	{contains(`from "roles"`), func(_ *Driver, args []driver.NamedValue) fakeResult {
 		name := argStr(args, 0)
 		return fakeResult{cols: []string{"id", "name", "created_at"}, rows: [][]driver.Value{{"role-" + name, name, time.Now()}}}
 	}},
 	{func(q string) bool { return strings.Contains(q, `from "users"`) && strings.Contains(q, "email") }, (*Driver).replyLoginUser},
+}
+
+func (d *Driver) replyCredential(args []driver.NamedValue) fakeResult {
+	u := d.users[argStr(args, 0)]
+	if u == nil || !u.MFAEnabled || argStr(args, 1) != "totp" {
+		return fakeResult{}
+	}
+	return fakeResult{cols: []string{"id", "user_id", "type", "confirmed_at"}, rows: [][]driver.Value{{"credential", u.ID, "totp", time.Now()}}}
 }
 
 func (d *Driver) answer(query string, args []driver.NamedValue) fakeResult {

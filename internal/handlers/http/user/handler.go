@@ -56,6 +56,7 @@ type Settings struct {
 }
 
 type Handler struct {
+	MFA            MFAService
 	Events         EventEmitter
 	BeforeRegister func(context.Context, string) error
 	Service        Service
@@ -76,6 +77,7 @@ type Handler struct {
 
 // Options are the optional dependencies and settings of the user handler.
 type Options struct {
+	MFA            MFAService
 	Events         EventEmitter
 	BeforeRegister func(context.Context, string) error
 	// Async runs the mail sends after the response; nil runs them inline.
@@ -99,6 +101,7 @@ func New(
 	options Options,
 ) *Handler {
 	return &Handler{
+		MFA:                 options.MFA,
 		Events:              options.Events,
 		BeforeRegister:      options.BeforeRegister,
 		Service:             s,
@@ -375,10 +378,19 @@ func (h *Handler) Login(ctx *gin.Context) {
 	}
 
 	token, err := h.Service.LoginUser(reqCtx, req, dtouser.LoginMetadata{
+		AfterFirstFactor: func(user domainuser.Users, authTime time.Time) error {
+			if h.requireMFA(ctx, logID, user, []string{"pwd"}, authTime) {
+				return errMFAResponse
+			}
+			return nil
+		},
 		RequireVerifiedEmail: requireVerified,
 		IP:                   ctx.ClientIP(),
 		UserAgent:            ctx.Request.UserAgent(),
 	})
+	if errors.Is(err, errMFAResponse) {
+		return
+	}
 	if configFailed {
 		return
 	}
@@ -503,6 +515,9 @@ func (h *Handler) GoogleLogin(ctx *gin.Context) {
 		return
 	}
 
+	if h.requireMFA(ctx, logID, user, nil, authTime) {
+		return
+	}
 	if authTime.After(time.Now()) {
 		authTime = time.Now()
 	}

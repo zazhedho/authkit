@@ -66,6 +66,11 @@ type AppConfigService interface {
 	IsEnabled(ctx context.Context, configKey string, fallback bool) (bool, error)
 }
 
+type MFAService interface {
+	Enabled(context.Context, string) (bool, error)
+	IssueChallenge(context.Context, string, []string, time.Time) (string, error)
+}
+
 // OTPService sends and verifies registration OTP codes.
 type OTPService interface {
 	SendRegisterOTP(ctx context.Context, email, appName string) error

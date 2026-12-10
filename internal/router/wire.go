@@ -125,6 +125,7 @@ func Wire(cfg config.Config) (*Core, error) {
 	// Without Redis: no limiters or sessions, and OTP/reset get nil deps. With
 	// Redis but no Mailer only the limiters and sessions are active.
 	var (
+		loginMFA          httpuser.MFAService
 		loginLimiter      ratelimit.LoginLimiter
 		identifierLimiter ratelimit.LoginLimiter
 		sessionSvc        httpuser.SessionService // stays a nil interface without Redis
@@ -135,6 +136,9 @@ func Wire(cfg config.Config) (*Core, error) {
 		resetSvc          httpuser.ResetService // likewise
 		verificationSvc   httpuser.VerificationService
 	)
+	if mfaService != nil {
+		loginMFA = mfaService
+	}
 	if cfg.Redis != nil {
 		loginLimiter = ratelimit.NewRedisLoginLimiter(cfg.Redis, cfg.Login.Limit, cfg.Login.Window, cfg.Login.BlockDuration)
 		identifierLimiter = ratelimit.NewRedisBackoffLimiter(cfg.Redis, cfg.Login.Limit, cfg.Login.Window, cfg.Login.BlockDuration)
@@ -208,6 +212,7 @@ func Wire(cfg config.Config) (*Core, error) {
 			RegisterLimit: registerRateLimit(cfg),
 			AuthLimit:     authRateLimit(cfg),
 			User: httpuser.New(userSvc, sessionSvc, loginLimiter, auditSvc, httpuser.Options{
+				MFA:                 loginMFA,
 				Events:              delivery,
 				BeforeRegister:      cfg.BeforeRegister,
 				AppConfigService:    appConfigSvc,

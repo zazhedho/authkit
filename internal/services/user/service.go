@@ -256,6 +256,7 @@ func (s *Service) LoginUser(ctx context.Context, req dtouser.Login, metadata dto
 	if err = bcrypt.CompareHashAndPassword([]byte(data.Password), []byte(req.Password)); err != nil {
 		return "", domainuser.ErrInvalidCredentials
 	}
+	authTime := time.Now()
 
 	if metadata.RequireVerifiedEmail != nil && data.EmailVerifiedAt == nil {
 		required, err := metadata.RequireVerifiedEmail()
@@ -264,6 +265,11 @@ func (s *Service) LoginUser(ctx context.Context, req dtouser.Login, metadata dto
 		}
 		if required {
 			return "", domainuser.ErrEmailNotVerified
+		}
+	}
+	if metadata.AfterFirstFactor != nil {
+		if err := metadata.AfterFirstFactor(data, authTime); err != nil {
+			return "", err
 		}
 	}
 

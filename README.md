@@ -489,7 +489,9 @@ MFA is disabled by default. Set `MFA.Enabled` (or `MFA_ENABLED=true`) to assembl
 
 Set `MFA.Issuer` (`MFA_ISSUER`) to the authenticator issuer; it defaults to `AppName`. Set `MFA.Keys` to a map of key IDs to standard base64-encoded 32-byte keys, and `MFA.CurrentKeyID` to the active ID. For environment configuration, use `MFA_KEYS=id:base64key,id2:base64key` and `MFA_CURRENT_KEY_ID=id`. Keys must be distinct; retain old keys while stored secrets still need them. Store keys in a secret manager and never log them.
 
-This configuration assembles the service only. MFA login, routes, and notification emails are not yet enabled.
+### Login with MFA
+
+When MFA is enabled and a user has a confirmed MFA credential, password and Google login return HTTP 403 with `mfa_required` and an `mfa_token` in the response data. No access token, refresh token, or session is created. Completing the MFA challenge is not yet available; MFA management routes and notification emails are also not yet enabled.
 
 ## Configuration
 
