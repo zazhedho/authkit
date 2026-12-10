@@ -13,7 +13,7 @@ import (
 func RequireAAL(level int) gin.HandlerFunc {
 	return func(ctx *gin.Context) {
 		scope := domainauth.FromContext(ctx.Request.Context())
-		if scope.UserID == "" || level < 1 || level > 2 || scope.AAL < level {
+		if scope.UserID == "" || scope.IsImpersonated || level < 1 || level > 2 || scope.AAL < level {
 			ctx.AbortWithStatusJSON(http.StatusForbidden, gokit.Forbidden(gokit.RequestID(ctx), gokit.MsgAccessDenied))
 			return
 		}

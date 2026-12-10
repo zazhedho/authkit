@@ -439,6 +439,24 @@ func TestGenerateImpersonatedRecordsOriginalIdentity(t *testing.T) {
 	}
 }
 
+func TestUnboundImpersonationDoesNotInventAuthenticationTime(t *testing.T) {
+	tokens := newTestTokens(t)
+	raw, err := tokens.GenerateImpersonated("target", "Target", "viewer", "root", "Root", "admin", time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	claims, err := tokens.Claims(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := claims["auth_time"]; ok {
+		t.Fatalf("invented auth_time: %v", claims["auth_time"])
+	}
+	if _, ok := claims["amr"]; ok {
+		t.Fatalf("invented amr: %v", claims["amr"])
+	}
+}
+
 func TestGetAuthTokenRequiresTheExactBearerPrefix(t *testing.T) {
 	tests := map[string]string{
 		"Bearer abc":        "abc",

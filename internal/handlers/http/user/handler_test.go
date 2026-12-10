@@ -19,6 +19,7 @@ import (
 	domainuser "github.com/zazhedho/authkit/internal/domain/user"
 	dtoshared "github.com/zazhedho/authkit/internal/dto/shared"
 	dtouser "github.com/zazhedho/authkit/internal/dto/user"
+	"github.com/zazhedho/authkit/internal/handlers/http/middleware"
 	"github.com/zazhedho/authkit/internal/infrastructure/token"
 
 	"github.com/gin-gonic/gin"
@@ -27,16 +28,17 @@ import (
 )
 
 type userServiceTestDouble struct {
-	loginToken   string
-	user         domainuser.Users
-	err          error
-	googleErr    error
-	loginErr     error
-	logoutToken  string
-	logoutTokens []string
-	logoutErr    error
-	revoked      bool
-	revokedErr   error
+	googleAuthTime time.Time
+	loginToken     string
+	user           domainuser.Users
+	err            error
+	googleErr      error
+	loginErr       error
+	logoutToken    string
+	logoutTokens   []string
+	logoutErr      error
+	revoked        bool
+	revokedErr     error
 }
 
 func (s *userServiceTestDouble) RegisterUser(ctx context.Context, req dtouser.Register) (domainuser.Users, error) {
@@ -83,6 +85,9 @@ func (s *userServiceTestDouble) LoginWithGoogle(ctx context.Context, req dtouser
 	}
 	if s.err != nil {
 		return domainuser.Users{}, false, s.err
+	}
+	if metadata.AuthTime != nil {
+		*metadata.AuthTime = s.googleAuthTime
 	}
 	return s.user, false, nil
 }
@@ -598,6 +603,8 @@ func (t delayedRefreshTokens) GenerateRefresh(userID, username, role string, aft
 
 func TestGoogleLoginTokensShareAuthenticationTime(t *testing.T) {
 	handler := newUserHandlerForTest()
+	authTime := time.Now().Add(-time.Hour).Truncate(time.Second)
+	handler.Service.(*userServiceTestDouble).googleAuthTime = authTime
 	handler.Tokens = delayedRefreshTokens{testHandlerTokens()}
 	sessions := &sessionServiceUserHandlerTestDouble{}
 	handler.SessionSvc = sessions
@@ -614,6 +621,41 @@ func TestGoogleLoginTokensShareAuthenticationTime(t *testing.T) {
 	}
 	if access["auth_time"] != refresh["auth_time"] {
 		t.Fatal("authentication time differs")
+	}
+	if access["auth_time"] != float64(authTime.Unix()) {
+		t.Errorf("Google auth_time = %v", access["auth_time"])
+	}
+	if domainauth.NewFromClaims(access, nil).AAL != 1 {
+		t.Error("Google token must have AAL 1")
+	}
+	guardRecorder := httptest.NewRecorder()
+	guardContext, _ := gin.CreateTestContext(guardRecorder)
+	guardContext.Request = httptest.NewRequest(http.MethodGet, "/", nil)
+	guardContext.Request = guardContext.Request.WithContext(domainauth.WithContext(guardContext.Request.Context(), domainauth.NewFromClaims(access, nil)))
+	middleware.RequireFresh(time.Minute)(guardContext)
+	if guardRecorder.Code != http.StatusForbidden {
+		t.Fatalf("stale Google token status = %d", guardRecorder.Code)
+	}
+	if _, ok := access["amr"]; ok {
+		t.Errorf("Google access token claims an authentication method: %v", access["amr"])
+	}
+	if _, ok := refresh["amr"]; ok {
+		t.Errorf("Google refresh token claims an authentication method: %v", refresh["amr"])
+	}
+	ctx, rec = newUserHandlerTestContext(t, http.MethodPost, "/refresh-token", `{"refresh_token":"`+sessions.createdRefresh+`"}`, nil)
+	handler.RefreshToken(ctx)
+	assertUserHandlerStatus(t, rec, http.StatusOK)
+	for _, raw := range []string{sessions.rotatedAccess, sessions.rotatedRefresh} {
+		claims, err := testHandlerTokens().Claims(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if claims["auth_time"] != float64(authTime.Unix()) {
+			t.Errorf("rotated auth_time = %v", claims["auth_time"])
+		}
+		if _, ok := claims["amr"]; ok {
+			t.Errorf("rotated amr = %v", claims["amr"])
+		}
 	}
 }
 

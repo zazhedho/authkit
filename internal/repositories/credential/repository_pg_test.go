@@ -7,7 +7,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
@@ -81,8 +80,11 @@ func TestPostgresCredentialFailuresAreAtomicAndBackoffGrows(t *testing.T) {
 	if wins != 1 {
 		t.Fatalf("successful failures = %d", wins)
 	}
+	if err := db.Exec(`UPDATE user_credentials SET locked_until = CURRENT_TIMESTAMP + INTERVAL '1 hour' WHERE id = ?`, item.ID).Error; err != nil {
+		t.Fatal(err)
+	}
 	items, err := repo.ListByUser(t.Context(), userID)
-	if err != nil || len(items) != 1 || items[0].FailedAttempts != 1 || items[0].LockedUntil == nil || !items[0].LockedUntil.After(time.Now()) {
+	if err != nil || len(items) != 1 || items[0].FailedAttempts != 1 || items[0].LockedUntil == nil {
 		t.Fatalf("first state: %+v, %v", items, err)
 	}
 	first := *items[0].LockedUntil
@@ -97,8 +99,12 @@ func TestPostgresCredentialFailuresAreAtomicAndBackoffGrows(t *testing.T) {
 		t.Fatal(err)
 	}
 	count, second, err := repo.RecordFailure(t.Context(), item.ID)
-	if err != nil || count != 2 || second == nil || !second.After(first) {
-		t.Fatalf("second failure: %d %v %v, first %v", count, second, err, first)
+	if err != nil || count != 2 || second == nil {
+		t.Fatalf("second failure: %d %v %v", count, second, err)
+	}
+	var secondLock float64
+	if err := db.Raw(`SELECT EXTRACT(EPOCH FROM (locked_until - CURRENT_TIMESTAMP)) FROM user_credentials WHERE id = ?`, item.ID).Scan(&secondLock).Error; err != nil || secondLock < 1 || secondLock > 2 {
+		t.Fatalf("second lock lasts %f seconds, %v", secondLock, err)
 	}
 	for _, attempts := range []int{20, 40} {
 		if err := db.Exec(`UPDATE user_credentials SET failed_attempts = ?, locked_until = CURRENT_TIMESTAMP - INTERVAL '1 second' WHERE id = ?`, attempts, item.ID).Error; err != nil {

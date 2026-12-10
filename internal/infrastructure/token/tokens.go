@@ -83,6 +83,14 @@ func (t *Tokens) GenerateNoSession(userID, username, role string, after time.Tim
 	return t.GenerateWithClaims(userID, username, role, &AppClaims{NoSession: true}, after)
 }
 
+func (t *Tokens) GenerateNoSessionFrom(userID, username, role string, after time.Time, authTime time.Time, amr []string) (string, error) {
+	var seconds int64
+	if !authTime.IsZero() {
+		seconds = authTime.Unix()
+	}
+	return t.GenerateWithClaims(userID, username, role, &AppClaims{NoSession: true, AuthTime: seconds, AMR: append([]string{}, amr...)}, after)
+}
+
 func (t *Tokens) GenerateWithClaims(userID, username, role string, claimsOverride *AppClaims, after time.Time) (string, error) {
 	if t == nil {
 		return "", ErrJWTKeyNotConfigured
@@ -241,6 +249,7 @@ func (t *Tokens) ExpiresAt(tokenString string) (time.Time, error) {
 // the impersonation started from.
 func (t *Tokens) GenerateImpersonated(userID, username, role, originalUserID, originalUsername, originalRole string, after time.Time) (string, error) {
 	return t.GenerateWithClaims(userID, username, role, &AppClaims{
+		AMR:              []string{},
 		IsImpersonated:   true,
 		OriginalUserID:   originalUserID,
 		OriginalUsername: originalUsername,
@@ -251,7 +260,13 @@ func (t *Tokens) GenerateImpersonated(userID, username, role, originalUserID, or
 // GenerateImpersonatedBound is GenerateImpersonated with the actor's session ID
 // and access-token hash recorded in the token.
 func (t *Tokens) GenerateImpersonatedBound(userID, username, role string, imp dtoshared.ImpersonationClaims, after time.Time) (string, error) {
+	var seconds int64
+	if !imp.AuthTime.IsZero() {
+		seconds = imp.AuthTime.Unix()
+	}
 	return t.GenerateWithClaims(userID, username, role, &AppClaims{
+		AuthTime:         seconds,
+		AMR:              append([]string{}, imp.AMR...),
 		IsImpersonated:   true,
 		OriginalUserID:   imp.OriginalUserID,
 		OriginalUsername: imp.OriginalUsername,

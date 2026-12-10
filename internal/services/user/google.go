@@ -16,6 +16,7 @@ import (
 
 // GoogleIdentity is what a verified Google ID token says about the account.
 type GoogleIdentity struct {
+	IssuedAt      time.Time
 	Audience      string
 	Email         string
 	EmailVerified string
@@ -48,6 +49,9 @@ func (s *Service) LoginWithGoogle(ctx context.Context, req dtouser.GoogleLogin, 
 	identity, err := s.googleVerifier()(ctx, req.IDToken, s.GoogleClientIDs)
 	if err != nil {
 		return domainuser.Users{}, false, err
+	}
+	if metadata.AuthTime != nil {
+		*metadata.AuthTime = identity.IssuedAt
 	}
 	subject := strings.TrimSpace(identity.Subject)
 	if subject == "" {

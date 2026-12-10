@@ -22,6 +22,7 @@ func TestAssuranceGuards(t *testing.T) {
 	}{
 		{"aal accepted", RequireAAL(2), domainauth.Scope{UserID: "u", AAL: 2}, http.StatusNoContent},
 		{"aal denied", RequireAAL(2), domainauth.Scope{UserID: "u", AAL: 1}, http.StatusForbidden},
+		{"aal impersonation denied", RequireAAL(1), domainauth.Scope{UserID: "u", AAL: 1, IsImpersonated: true}, http.StatusForbidden},
 		{"fresh accepted", RequireFresh(time.Minute), domainauth.Scope{UserID: "u", AuthTime: now.Add(-time.Second)}, http.StatusNoContent},
 		{"stale denied", RequireFresh(time.Minute), domainauth.Scope{UserID: "u", AuthTime: now.Add(-time.Hour)}, http.StatusForbidden},
 		{"missing denied", RequireFresh(time.Minute), domainauth.Scope{}, http.StatusForbidden},

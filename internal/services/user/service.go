@@ -352,6 +352,8 @@ func (s *Service) ImpersonateUser(ctx context.Context, actor domainauth.Actor, t
 
 	after := laterOf(derefTime(actorUser.TokensValidAfter), derefTime(targetUser.TokensValidAfter))
 	return s.Tokens.GenerateImpersonatedBound(targetUser.ID, targetUser.Name, targetUser.Role, dtoshared.ImpersonationClaims{
+		AuthTime:         actor.AuthTime,
+		AMR:              actor.AMR,
 		OriginalUserID:   actor.UserID,
 		OriginalUsername: actor.Username,
 		OriginalRole:     actor.Role,
@@ -383,7 +385,7 @@ func (s *Service) StopImpersonation(ctx context.Context, actor domainauth.Actor,
 		return "", domainuser.ErrImpersonatorRevoked
 	}
 
-	return s.Tokens.GenerateNoSession(originalUser.ID, originalUser.Name, originalUser.Role, derefTime(originalUser.TokensValidAfter))
+	return s.Tokens.GenerateNoSessionFrom(originalUser.ID, originalUser.Name, originalUser.Role, derefTime(originalUser.TokensValidAfter), actor.AuthTime, actor.AMR)
 }
 
 func (s *Service) GetUserByID(ctx context.Context, id string) (domainuser.Users, error) {

@@ -175,6 +175,7 @@ func normalizeKey(value string) string {
 // from the request Scope, so services never read the request context.
 type Actor struct {
 	AAL              int
+	AMR              []string
 	AuthTime         time.Time
 	UserID           string
 	Username         string
@@ -189,7 +190,9 @@ type Actor struct {
 // ActorOf returns the scope's identity for passing into a service. It is a
 // function, not a Scope method, because Scope is part of the public API.
 func ActorOf(s Scope) Actor {
-	return Actor(s)
+	return Actor{AAL: s.AAL, AuthTime: s.AuthTime, UserID: s.UserID, Username: s.Username, Role: s.Role,
+		Permissions: s.Permissions, IsImpersonated: s.IsImpersonated, OriginalUserID: s.OriginalUserID,
+		OriginalUsername: s.OriginalUsername, OriginalRole: s.OriginalRole}
 }
 
 // Has reports whether the actor may perform action on resource; superadmin
