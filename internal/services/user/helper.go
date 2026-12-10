@@ -51,6 +51,7 @@ func buildUserAuthResponse(user domainuser.Users, permissions []string) map[stri
 		"name":                user.Name,
 		"email":               user.Email,
 		"phone":               user.Phone,
+		"username":            user.Username,
 		"role":                user.Role,
 		"permissions":         permissions,
 		"email_verified_at":   user.EmailVerifiedAt,

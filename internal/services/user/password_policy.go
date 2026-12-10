@@ -19,7 +19,16 @@ import (
 	domainuser "github.com/zazhedho/authkit/internal/domain/user"
 )
 
-type PasswordContext struct{ Name, Email, Phone string }
+type PasswordContext struct{ Name, Username, Email, Phone string }
+
+func personalContext(u domainuser.Users) PasswordContext {
+	ctx := PasswordContext{Name: u.Name, Email: u.Email, Phone: u.Phone}
+	if u.Username != nil {
+		ctx.Username = *u.Username
+	}
+	return ctx
+}
+
 type passwordPolicy struct{ domainuser.PasswordPolicy }
 
 func enabled(v *bool) bool { return v == nil || *v }
@@ -88,6 +97,9 @@ func containsPersonalInfo(password string, info PasswordContext) bool {
 	password = fold.String(password)
 	name := strings.TrimSpace(info.Name)
 	if utf8.RuneCountInString(name) >= 3 && strings.Contains(password, fold.String(name)) {
+		return true
+	}
+	if username := strings.TrimSpace(info.Username); utf8.RuneCountInString(username) >= 3 && strings.Contains(password, fold.String(username)) {
 		return true
 	}
 	parts := strings.FieldsFunc(info.Name, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) })

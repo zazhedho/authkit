@@ -51,6 +51,10 @@ func TestPasswordPolicyPersonalInfo(t *testing.T) {
 		{"full short name", "Al Li!z47", PasswordContext{Name: "Al Li"}, true},
 		{"email local part", "ShArk!4728", PasswordContext{Email: "shark@example.org"}, true},
 		{"phone", "Az!5554728", PasswordContext{Phone: "5554728"}, true},
+		{"username", "Fox_Tail!47", PasswordContext{Username: "fox_tail"}, true},
+		{"username with trailing underscore", "Sample_!z47", PasswordContext{Username: "sample_"}, true},
+		{"other username", "Xq!w9r47Lp", PasswordContext{Username: "fox_tail"}, false},
+		{"empty username", "Xq!w9r47Lp", PasswordContext{}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := passwordPolicy{}
@@ -195,5 +199,23 @@ func TestPasswordPolicyUsesUserContextInAllFlows(t *testing.T) {
 				t.Fatal("error exposed password")
 			}
 		})
+	}
+}
+
+func TestRegisterRejectsPasswordContainingUsername(t *testing.T) {
+	service := &Service{
+		PasswordPolicy: domainuser.PasswordPolicy{Checker: fakePasswordChecker{}},
+		Tokens:         testUserTokens(t),
+		UserRepo:       &userRepoMock{},
+		BlacklistRepo:  &authRepoMock{},
+	}
+	_, err := service.RegisterUser(context.Background(), dtouser.Register{
+		Name:     "Jane Doe",
+		Username: "fox_tail",
+		Email:    "jane@example.com",
+		Password: "Fox_tail1!A",
+	})
+	if err == nil || !strings.Contains(err.Error(), "password") {
+		t.Fatalf("expected a weak password error, got %v", err)
 	}
 }

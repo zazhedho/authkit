@@ -139,3 +139,22 @@ func TestOrdinaryDeleteDoesNotWaitForTheSuperAdminLock(t *testing.T) {
 		t.Fatal("an ordinary delete is blocked by the superadmin lock")
 	}
 }
+
+func TestUsernameUniqueOnlyForLiveUsers(t *testing.T) {
+	db := testutil.PostgresSchema(t, os.Getenv("AUTHKIT_TEST_DATABASE_URL"))
+	repo := NewRepository(db)
+	a := seedUser(t, db, "a@example.test", "viewer")
+	b := seedUser(t, db, "b@example.test", "viewer")
+	if err := repo.UpdateFields(t.Context(), a, map[string]any{"username": "sample"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.UpdateFields(t.Context(), b, map[string]any{"username": "sample"}); !errors.Is(err, domainuser.ErrDuplicate) {
+		t.Fatalf("duplicate error: %v", err)
+	}
+	if err := repo.Delete(t.Context(), a); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.UpdateFields(t.Context(), b, map[string]any{"username": "sample"}); err != nil {
+		t.Fatal(err)
+	}
+}

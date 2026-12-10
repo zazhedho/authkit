@@ -114,14 +114,15 @@ func Wire(cfg config.Config) (*Core, error) {
 	}
 
 	userSvc := serviceuser.NewService(userRepo, blacklistRepo, roleRepo, permissionRepo, serviceuser.Options{
-		Tokens:          tokens,
-		PasswordPolicy:  cfg.PasswordPolicy,
-		DefaultRole:     cfg.DefaultRole,
-		GoogleClientIDs: cfg.GoogleClientIDs,
-		PhoneLogin:      cfg.PhoneLogin,
-		GoogleVerifier:  verifyGoogle,
-		PermissionCache: invalidator,
-		Sessions:        sessionRevoker,
+		Tokens:            tokens,
+		PasswordPolicy:    cfg.PasswordPolicy,
+		DefaultRole:       cfg.DefaultRole,
+		GoogleClientIDs:   cfg.GoogleClientIDs,
+		PhoneLogin:        cfg.PhoneLogin,
+		GoogleVerifier:    verifyGoogle,
+		PermissionCache:   invalidator,
+		Sessions:          sessionRevoker,
+		ReservedUsernames: cfg.ReservedUsernames,
 	})
 
 	// One cache serves permission sets and auth states.

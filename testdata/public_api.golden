@@ -127,6 +127,7 @@ type Config alias struct
 	field RefreshTokenTTL time.Duration
 	field SessionMaxLifetime time.Duration
 	field FailClosedLimiters bool
+	field ReservedUsernames []string
 	field PhoneLogin bool
 	field DefaultRole string
 	field GoogleClientIDs []string

@@ -3,6 +3,7 @@ CREATE TABLE IF NOT EXISTS users (
     name VARCHAR(100) NOT NULL,
     email VARCHAR(255) NOT NULL,
     phone VARCHAR(20),
+    username TEXT,
     password VARCHAR(255) NOT NULL,
     role VARCHAR(50) DEFAULT 'viewer',
     role_id UUID,
@@ -26,6 +27,8 @@ CREATE TABLE IF NOT EXISTS users (
 
 -- Unique values apply to live rows only, so an email or phone can be reused after a soft delete.
 CREATE UNIQUE INDEX IF NOT EXISTS ux_users_email_live ON users(email) WHERE deleted_at IS NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username ON users(username)
+    WHERE deleted_at IS NULL AND username IS NOT NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS idx_users_phone ON users(phone)
     WHERE deleted_at IS NULL AND phone IS NOT NULL AND phone <> '';
 CREATE UNIQUE INDEX IF NOT EXISTS ux_users_google_subject ON users(google_subject)

@@ -35,7 +35,8 @@ type Service struct {
 	GoogleVerifier GoogleVerifier
 	// PhoneLogin lets a user sign in with a phone number. Phone numbers are
 	// not verified, so it is off by default.
-	PhoneLogin bool
+	PhoneLogin        bool
+	ReservedUsernames []string
 	// NewID makes record ids; nil uses a UUID v7.
 	NewID          func() string
 	PasswordPolicy domainuser.PasswordPolicy
@@ -43,13 +44,14 @@ type Service struct {
 
 // Options carries the explicit configuration of Service.
 type Options struct {
-	Tokens          TokenIssuer
-	DefaultRole     string
-	GoogleClientIDs []string
-	GoogleVerifier  GoogleVerifier
-	PhoneLogin      bool
-	PermissionCache PermissionCache
-	Sessions        SessionRevoker
+	Tokens            TokenIssuer
+	DefaultRole       string
+	GoogleClientIDs   []string
+	GoogleVerifier    GoogleVerifier
+	PhoneLogin        bool
+	ReservedUsernames []string
+	PermissionCache   PermissionCache
+	Sessions          SessionRevoker
 	// NewID makes record ids; nil uses a UUID v7.
 	NewID          func() string
 	PasswordPolicy domainuser.PasswordPolicy
@@ -57,19 +59,20 @@ type Options struct {
 
 func NewService(userRepo Repository, blacklistRepo TokenRevocations, roleRepo RoleRepository, permissionRepo PermissionRepository, opts Options) *Service {
 	return &Service{
-		UserRepo:        userRepo,
-		BlacklistRepo:   blacklistRepo,
-		RoleRepo:        roleRepo,
-		PermissionRepo:  permissionRepo,
-		PermissionCache: opts.PermissionCache,
-		sessions:        opts.Sessions,
-		Tokens:          opts.Tokens,
-		DefaultRole:     opts.DefaultRole,
-		GoogleClientIDs: opts.GoogleClientIDs,
-		GoogleVerifier:  opts.GoogleVerifier,
-		PhoneLogin:      opts.PhoneLogin,
-		NewID:           opts.NewID,
-		PasswordPolicy:  opts.PasswordPolicy,
+		UserRepo:          userRepo,
+		BlacklistRepo:     blacklistRepo,
+		RoleRepo:          roleRepo,
+		PermissionRepo:    permissionRepo,
+		PermissionCache:   opts.PermissionCache,
+		sessions:          opts.Sessions,
+		Tokens:            opts.Tokens,
+		DefaultRole:       opts.DefaultRole,
+		GoogleClientIDs:   opts.GoogleClientIDs,
+		GoogleVerifier:    opts.GoogleVerifier,
+		PhoneLogin:        opts.PhoneLogin,
+		NewID:             opts.NewID,
+		PasswordPolicy:    opts.PasswordPolicy,
+		ReservedUsernames: opts.ReservedUsernames,
 	}
 }
 
@@ -92,13 +95,17 @@ func (s *Service) defaultRole() string {
 
 // RegisterUser registers the user.
 func (s *Service) RegisterUser(ctx context.Context, req dtouser.Register) (domainuser.Users, error) {
+	username, err := s.normalizeUsername(req.Username)
+	if err != nil {
+		return domainuser.Users{}, err
+	}
 	phone := domainuser.NormalizePhoneTo62(req.Phone)
 	email := domainuser.SanitizeEmail(req.Email)
 
 	if email == "" {
 		return domainuser.Users{}, domainuser.ErrEmailRequired
 	}
-	if err := (passwordPolicy{s.PasswordPolicy}).Validate(ctx, req.Password, PasswordContext{Name: req.Name, Email: email, Phone: req.Phone}); err != nil {
+	if err := (passwordPolicy{s.PasswordPolicy}).Validate(ctx, req.Password, PasswordContext{Name: req.Name, Username: req.Username, Email: email, Phone: req.Phone}); err != nil {
 		return domainuser.Users{}, err
 	}
 	// Hashing comes before the duplicate check so a taken address costs the
@@ -126,6 +133,7 @@ func (s *Service) RegisterUser(ctx context.Context, req dtouser.Register) (domai
 
 	data := domainuser.Users{
 		ID:                s.newID(),
+		Username:          username,
 		Name:              serviceshared.TitleCase(serviceshared.CleanText(req.Name)),
 		Phone:             phone,
 		Email:             email,
@@ -147,13 +155,17 @@ func (s *Service) RegisterUser(ctx context.Context, req dtouser.Register) (domai
 }
 
 func (s *Service) AdminCreateUser(ctx context.Context, actor domainauth.Actor, req dtouser.AdminCreateUser) (domainuser.Users, error) {
+	username, err := s.normalizeUsername(req.Username)
+	if err != nil {
+		return domainuser.Users{}, err
+	}
 	phone := domainuser.NormalizePhoneTo62(req.Phone)
 	email := domainuser.SanitizeEmail(req.Email)
 
 	if email == "" {
 		return domainuser.Users{}, domainuser.ErrEmailRequired
 	}
-	if err := (passwordPolicy{s.PasswordPolicy}).Validate(ctx, req.Password, PasswordContext{Name: req.Name, Email: email, Phone: req.Phone}); err != nil {
+	if err := (passwordPolicy{s.PasswordPolicy}).Validate(ctx, req.Password, PasswordContext{Name: req.Name, Username: req.Username, Email: email, Phone: req.Phone}); err != nil {
 		return domainuser.Users{}, err
 	}
 	hashedPwd, err := hashPassword(req.Password)
@@ -185,6 +197,7 @@ func (s *Service) AdminCreateUser(ctx context.Context, actor domainauth.Actor, r
 
 	data := domainuser.Users{
 		ID:                s.newID(),
+		Username:          username,
 		Name:              serviceshared.TitleCase(serviceshared.CleanText(req.Name)),
 		Phone:             phone,
 		Email:             email,
@@ -452,6 +465,23 @@ func (s *Service) Update(ctx context.Context, actor domainauth.Actor, id string,
 		fields["name"] = data.Name
 	}
 
+	if req.Username != "" {
+		username, err := s.normalizeUsername(req.Username)
+		if err != nil {
+			return domainuser.Users{}, err
+		}
+		if username == nil {
+			return domainuser.Users{}, domainuser.ErrInvalidUsername
+		}
+		if data.Username == nil || *data.Username != *username {
+			if err := s.requireOwnPassword(true, data, req.CurrentPassword); err != nil {
+				return domainuser.Users{}, err
+			}
+			data.Username = username
+			fields["username"] = *username
+		}
+	}
+
 	if req.Phone != "" {
 		if phone := domainuser.NormalizePhoneTo62(req.Phone); phone != data.Phone {
 			if err := s.requireOwnPassword(self, data, req.CurrentPassword); err != nil {
@@ -609,7 +639,7 @@ func (s *Service) ChangePassword(ctx context.Context, id string, req dtouser.Cha
 		return time.Time{}, err
 	}
 
-	if err := (passwordPolicy{s.PasswordPolicy}).Validate(ctx, req.NewPassword, PasswordContext{Name: data.Name, Email: data.Email, Phone: data.Phone}); err != nil {
+	if err := (passwordPolicy{s.PasswordPolicy}).Validate(ctx, req.NewPassword, personalContext(data)); err != nil {
 		return time.Time{}, err
 	}
 
@@ -634,7 +664,7 @@ func (s *Service) ResetPasswordByEmail(ctx context.Context, email, newPassword s
 	if err != nil {
 		return err
 	}
-	if err := (passwordPolicy{s.PasswordPolicy}).Validate(ctx, newPassword, PasswordContext{Name: data.Name, Email: data.Email, Phone: data.Phone}); err != nil {
+	if err := (passwordPolicy{s.PasswordPolicy}).Validate(ctx, newPassword, personalContext(data)); err != nil {
 		return err
 	}
 	hashedPwd, err := hashPassword(newPassword)

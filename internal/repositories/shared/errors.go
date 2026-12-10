@@ -5,6 +5,7 @@ package shared
 import (
 	"errors"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/redis/go-redis/v9"
 	"github.com/zazhedho/gokit"
 	"gorm.io/gorm"
@@ -42,7 +43,7 @@ func Gorm(err, notFound, duplicate error) error {
 		return nil
 	case errors.Is(err, gokit.ErrNotFound):
 		return wrap(notFound, err)
-	case errors.Is(err, gorm.ErrDuplicatedKey):
+	case errors.Is(err, gorm.ErrDuplicatedKey), isUniqueViolation(err):
 		return wrap(duplicate, err)
 	}
 	return err
@@ -63,4 +64,9 @@ func RedisMsg(err, notFound error, msg string) error {
 		return &translated{domain: notFound, cause: err, msg: msg}
 	}
 	return err
+}
+
+func isUniqueViolation(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "23505"
 }

@@ -42,6 +42,7 @@ func (r *Repository) GetByID(ctx context.Context, id string) (domainuser.Users, 
 // updatableFields are the columns UpdateFields accepts. tokens_valid_after is
 // not among them: only UpdateFieldsRevoking writes it, with the database clock.
 var updatableFields = map[string]struct{}{
+	"username":              {},
 	"name":                  {},
 	"email":                 {},
 	"phone":                 {},
@@ -96,7 +97,7 @@ func (r *Repository) write(ctx context.Context, id string, fields map[string]any
 		cutoff, err = applyUpdates(tx, id, updates, revoke)
 		return err
 	})
-	return cutoff, err
+	return cutoff, translateErr(err)
 }
 
 // applyUpdates writes the columns and, with revoke, returns the cut-off the
@@ -211,8 +212,8 @@ func (r *Repository) getAll(ctx context.Context, req dtoshared.ListRequest, base
 		BaseQuery:      base,
 		MaxLimit:       dtoshared.PagedList.MaxLimit,
 		AllowAll:       dtoshared.PagedList.AllowAll,
-		Search:         gokit.BuildSearchFunc("name", "email", "phone"),
-		AllowedFilters: []string{"id", "name", "email", "phone", "role", "role_id", "created_at", "updated_at"},
+		Search:         gokit.BuildSearchFunc("name", "email", "phone", "username"),
+		AllowedFilters: []string{"id", "name", "email", "phone", "username", "role", "role_id", "created_at", "updated_at"},
 		AllowedOrderColumns: []string{
 			"name",
 			"email",

@@ -99,6 +99,7 @@ type Config struct {
 	FailClosedLimiters bool
 	// PhoneLogin lets users sign in with their phone number. Off by default:
 	// phone numbers are not verified.
+	ReservedUsernames  []string
 	PhoneLogin         bool
 	DefaultRole        string // default "viewer"
 	GoogleClientIDs    []string
