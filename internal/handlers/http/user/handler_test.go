@@ -568,6 +568,9 @@ func TestRefreshLegacySessionAndTokenAreAAL1(t *testing.T) {
 	if got := domainauth.NewFromClaims(claims, nil).AAL; got != 1 {
 		t.Fatalf("aal = %d", got)
 	}
+	if got := domainauth.NewFromClaims(claims, nil).AuthTime; !got.IsZero() {
+		t.Fatalf("a refresh token without auth_time produced auth_time %v", got)
+	}
 }
 
 func TestLoginRefreshSharesAccessAuthenticationTime(t *testing.T) {
