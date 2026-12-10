@@ -369,7 +369,12 @@ func (h *Handler) Login(ctx *gin.Context) {
 	}
 	loginUserID := loggedInUser.ID
 
-	refreshToken, err := h.Tokens.GenerateRefresh(loggedInUser.ID, loggedInUser.Name, loggedInUser.Role, issuedAfter(loggedInUser))
+	loginClaims, err := h.Tokens.Claims(token)
+	if err != nil {
+		respondStepFailed(ctx, logID, logPrefix, "ValidateLoginToken", errors.New("invalid login token"))
+		return
+	}
+	refreshToken, err := h.Tokens.GenerateFromRefresh(loggedInUser.ID, loggedInUser.Name, loggedInUser.Role, issuedAfter(loggedInUser), loginClaims, true)
 	if err != nil {
 		respondStepFailed(ctx, logID, logPrefix, "GenerateRefreshJwt", err)
 		return
@@ -415,7 +420,9 @@ func (h *Handler) GoogleLogin(ctx *gin.Context) {
 		return
 	}
 
+	var authTime time.Time
 	user, isNewUser, err := h.Service.LoginWithGoogle(reqCtx, req, dtouser.LoginMetadata{
+		AuthTime:  &authTime,
 		IP:        ctx.ClientIP(),
 		UserAgent: ctx.Request.UserAgent(),
 	}, registerEnabled)
@@ -456,13 +463,25 @@ func (h *Handler) GoogleLogin(ctx *gin.Context) {
 		return
 	}
 
-	accessToken, err := h.Tokens.Generate(user.ID, user.Name, user.Role, issuedAfter(user))
+	if authTime.After(time.Now()) {
+		authTime = time.Now()
+	}
+	var authSeconds int64
+	if !authTime.IsZero() {
+		authSeconds = authTime.Unix()
+	}
+	accessToken, err := h.Tokens.GenerateFromRefresh(user.ID, user.Name, user.Role, issuedAfter(user), map[string]any{"auth_time": float64(authSeconds)}, false)
 	if err != nil {
 		respondStepFailed(ctx, logID, logPrefix, "GenerateJwt", err)
 		return
 	}
 
-	refreshToken, err := h.Tokens.GenerateRefresh(user.ID, user.Name, user.Role, issuedAfter(user))
+	loginClaims, err := h.Tokens.Claims(accessToken)
+	if err != nil {
+		respondStepFailed(ctx, logID, logPrefix, "ValidateLoginToken", errors.New("invalid login token"))
+		return
+	}
+	refreshToken, err := h.Tokens.GenerateFromRefresh(user.ID, user.Name, user.Role, issuedAfter(user), loginClaims, true)
 	if err != nil {
 		respondStepFailed(ctx, logID, logPrefix, "GenerateRefreshJwt", err)
 		return

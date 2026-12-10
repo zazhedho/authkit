@@ -83,6 +83,14 @@ func (t *Tokens) GenerateNoSession(userID, username, role string, after time.Tim
 	return t.GenerateWithClaims(userID, username, role, &AppClaims{NoSession: true}, after)
 }
 
+func (t *Tokens) GenerateNoSessionFrom(userID, username, role string, after time.Time, authTime time.Time, amr []string) (string, error) {
+	var seconds int64
+	if !authTime.IsZero() {
+		seconds = authTime.Unix()
+	}
+	return t.GenerateWithClaims(userID, username, role, &AppClaims{NoSession: true, AuthTime: seconds, AMR: append([]string{}, amr...)}, after)
+}
+
 func (t *Tokens) GenerateWithClaims(userID, username, role string, claimsOverride *AppClaims, after time.Time) (string, error) {
 	if t == nil {
 		return "", ErrJWTKeyNotConfigured
@@ -96,6 +104,8 @@ func (t *Tokens) GenerateWithClaims(userID, username, role string, claimsOverrid
 		Role:       role,
 		TokenType:  TokenTypeAccess,
 		IssuedAtMS: issued.UnixMilli(),
+		AMR:        []string{"pwd"},
+		AuthTime:   issued.Unix(),
 		RegisteredClaims: &jwt.RegisteredClaims{
 			Issuer:    t.appName,
 			Audience:  jwt.ClaimStrings{t.appName},
@@ -105,6 +115,10 @@ func (t *Tokens) GenerateWithClaims(userID, username, role string, claimsOverrid
 		},
 	}
 	if claimsOverride != nil {
+		if claimsOverride.AuthTime != 0 || claimsOverride.AMR != nil {
+			claims.AuthTime = claimsOverride.AuthTime
+			claims.AMR = claimsOverride.AMR
+		}
 		if claimsOverride.TokenType != "" {
 			claims.TokenType = claimsOverride.TokenType
 		}
@@ -128,6 +142,27 @@ func (t *Tokens) GenerateWithClaims(userID, username, role string, claimsOverrid
 }
 
 func (t *Tokens) GenerateRefresh(userID, username, role string, after time.Time) (string, error) {
+	return t.generateRefresh(userID, username, role, after, nil)
+}
+
+func (t *Tokens) GenerateFromRefresh(userID, username, role string, after time.Time, source map[string]any, refresh bool) (string, error) {
+	amr := []string{}
+	if values, ok := source["amr"].([]any); ok {
+		for _, value := range values {
+			if s, ok := value.(string); ok {
+				amr = append(amr, s)
+			}
+		}
+	}
+	authTime, _ := source["auth_time"].(float64)
+	override := &AppClaims{AMR: amr, AuthTime: int64(authTime)}
+	if refresh {
+		return t.generateRefresh(userID, username, role, after, override)
+	}
+	return t.GenerateWithClaims(userID, username, role, override, after)
+}
+
+func (t *Tokens) generateRefresh(userID, username, role string, after time.Time, override *AppClaims) (string, error) {
 	if t == nil {
 		return "", ErrJWTKeyNotConfigured
 	}
@@ -140,6 +175,8 @@ func (t *Tokens) GenerateRefresh(userID, username, role string, after time.Time)
 		Role:       role,
 		TokenType:  TokenTypeRefresh,
 		IssuedAtMS: issued.UnixMilli(),
+		AMR:        []string{"pwd"},
+		AuthTime:   issued.Unix(),
 		RegisteredClaims: &jwt.RegisteredClaims{
 			Issuer:    t.appName,
 			Audience:  jwt.ClaimStrings{t.appName},
@@ -147,6 +184,10 @@ func (t *Tokens) GenerateRefresh(userID, username, role string, after time.Time)
 			ExpiresAt: jwt.NewNumericDate(refreshExp),
 			IssuedAt:  jwt.NewNumericDate(issued),
 		},
+	}
+	if override != nil {
+		claims.AMR = override.AMR
+		claims.AuthTime = override.AuthTime
 	}
 
 	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
@@ -208,6 +249,7 @@ func (t *Tokens) ExpiresAt(tokenString string) (time.Time, error) {
 // the impersonation started from.
 func (t *Tokens) GenerateImpersonated(userID, username, role, originalUserID, originalUsername, originalRole string, after time.Time) (string, error) {
 	return t.GenerateWithClaims(userID, username, role, &AppClaims{
+		AMR:              []string{},
 		IsImpersonated:   true,
 		OriginalUserID:   originalUserID,
 		OriginalUsername: originalUsername,
@@ -218,7 +260,13 @@ func (t *Tokens) GenerateImpersonated(userID, username, role, originalUserID, or
 // GenerateImpersonatedBound is GenerateImpersonated with the actor's session ID
 // and access-token hash recorded in the token.
 func (t *Tokens) GenerateImpersonatedBound(userID, username, role string, imp dtoshared.ImpersonationClaims, after time.Time) (string, error) {
+	var seconds int64
+	if !imp.AuthTime.IsZero() {
+		seconds = imp.AuthTime.Unix()
+	}
 	return t.GenerateWithClaims(userID, username, role, &AppClaims{
+		AuthTime:         seconds,
+		AMR:              append([]string{}, imp.AMR...),
 		IsImpersonated:   true,
 		OriginalUserID:   imp.OriginalUserID,
 		OriginalUsername: imp.OriginalUsername,

@@ -19,6 +19,7 @@ import (
 	domainuser "github.com/zazhedho/authkit/internal/domain/user"
 	dtoshared "github.com/zazhedho/authkit/internal/dto/shared"
 	dtouser "github.com/zazhedho/authkit/internal/dto/user"
+	"github.com/zazhedho/authkit/internal/handlers/http/middleware"
 	"github.com/zazhedho/authkit/internal/infrastructure/token"
 
 	"github.com/gin-gonic/gin"
@@ -27,15 +28,17 @@ import (
 )
 
 type userServiceTestDouble struct {
-	user         domainuser.Users
-	err          error
-	googleErr    error
-	loginErr     error
-	logoutToken  string
-	logoutTokens []string
-	logoutErr    error
-	revoked      bool
-	revokedErr   error
+	googleAuthTime time.Time
+	loginToken     string
+	user           domainuser.Users
+	err            error
+	googleErr      error
+	loginErr       error
+	logoutToken    string
+	logoutTokens   []string
+	logoutErr      error
+	revoked        bool
+	revokedErr     error
 }
 
 func (s *userServiceTestDouble) RegisterUser(ctx context.Context, req dtouser.Register) (domainuser.Users, error) {
@@ -64,7 +67,10 @@ func (s *userServiceTestDouble) LoginUser(ctx context.Context, req dtouser.Login
 	if s.err != nil {
 		return "", s.err
 	}
-	return "access-token", nil
+	if s.loginToken != "" {
+		return s.loginToken, nil
+	}
+	return testHandlerTokens().Generate("user-1", "Jane", "user", time.Time{})
 }
 func (s *userServiceTestDouble) ValidatePassword(password string) error {
 	if len(password) < 8 {
@@ -79,6 +85,9 @@ func (s *userServiceTestDouble) LoginWithGoogle(ctx context.Context, req dtouser
 	}
 	if s.err != nil {
 		return domainuser.Users{}, false, s.err
+	}
+	if metadata.AuthTime != nil {
+		*metadata.AuthTime = s.googleAuthTime
 	}
 	return s.user, false, nil
 }
@@ -213,6 +222,10 @@ func (m *otpServiceUserHandlerTestDouble) VerifyRegisterOTP(ctx context.Context,
 }
 
 type sessionServiceUserHandlerTestDouble struct {
+	aal             int
+	destroyedID     string
+	createdAccess   string
+	createdRefresh  string
 	sessionIDErr    error
 	sessionID       string
 	createErr       error
@@ -231,12 +244,15 @@ func (m *sessionServiceUserHandlerTestDouble) CreateSession(ctx context.Context,
 		return nil, m.createErr
 	}
 	m.sessionID = "session-1"
+	m.createdRefresh = refreshToken
+	m.createdAccess = accessToken
 	return &domainsession.Session{SessionID: m.sessionID, UserID: user.ID, AccessToken: accessToken, RefreshToken: refreshToken, ExpiresAt: time.Now().Add(time.Hour)}, nil
 }
 func (m *sessionServiceUserHandlerTestDouble) GetUserSessions(ctx context.Context, userID, currentSessionID string) ([]*domainsession.Info, error) {
 	return nil, nil
 }
 func (m *sessionServiceUserHandlerTestDouble) DestroySession(ctx context.Context, sessionID string) error {
+	m.destroyedID = sessionID
 	return nil
 }
 func (m *sessionServiceUserHandlerTestDouble) DestroySessionByToken(ctx context.Context, token string) error {
@@ -268,7 +284,7 @@ func (m *sessionServiceUserHandlerTestDouble) GetSessionByRefreshToken(ctx conte
 	if m.refreshErr != nil {
 		return nil, m.refreshErr
 	}
-	return &domainsession.Session{SessionID: "session-1", RefreshToken: refreshToken}, nil
+	return &domainsession.Session{SessionID: "session-1", RefreshToken: refreshToken, AAL: m.aal}, nil
 }
 func (m *sessionServiceUserHandlerTestDouble) RotateSessionTokens(ctx context.Context, sessionID, accessToken, refreshToken string, expiresAt time.Time) error {
 	if m.rotateErr != nil {
@@ -470,6 +486,179 @@ func TestUserHandlerAuthTokenFlows(t *testing.T) {
 	}
 	if sessionSvc.rotatedAccess == "" || sessionSvc.rotatedRefresh == "" || sessionSvc.rotatedExpiry.IsZero() {
 		t.Fatalf("expected session tokens to be rotated, got access=%q refresh=%q expiry=%v", sessionSvc.rotatedAccess, sessionSvc.rotatedRefresh, sessionSvc.rotatedExpiry)
+	}
+}
+
+func TestRefreshPreservesAuthenticationContext(t *testing.T) {
+	handler := newUserHandlerForTest()
+	sessions := &sessionServiceUserHandlerTestDouble{aal: 2}
+	handler.SessionSvc = sessions
+	authTime := time.Now().Add(-time.Hour).Unix()
+	raw, err := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{
+		"user_id": "user-1", "role": "user", "token_type": "refresh", "iss": "test-app", "aud": "test-app",
+		"exp": time.Now().Add(time.Hour).Unix(), "iat": time.Now().Unix(), "auth_time": authTime, "amr": []string{"pwd", "otp", "mfa"},
+	}).SignedString([]byte("test-secret-must-be-at-least-32-bytes"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, rec := newUserHandlerTestContext(t, http.MethodPost, "/refresh-token", `{"refresh_token":"`+raw+`"}`, nil)
+	handler.RefreshToken(ctx)
+	assertUserHandlerStatus(t, rec, http.StatusOK)
+	for _, rotated := range []string{sessions.rotatedAccess, sessions.rotatedRefresh} {
+		claims, err := testHandlerTokens().Claims(rotated)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if claims["auth_time"] != float64(authTime) || !reflect.DeepEqual(claims["amr"], []any{"pwd", "otp", "mfa"}) {
+			t.Fatalf("authentication context changed: %v %v", claims["auth_time"], claims["amr"])
+		}
+	}
+}
+
+func TestRefreshRejectsSessionAssuranceMismatch(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		aal     int
+		methods []string
+	}{
+		{"mfa token on aal 1", 1, []string{"pwd", "otp", "mfa"}},
+		{"mfa claim without otp on aal 1", 1, []string{"pwd", "mfa"}},
+		{"mfa token on legacy session", 0, []string{"pwd", "otp", "mfa"}},
+		{"single factor token on aal 2", 2, []string{"pwd"}},
+		{"invalid session aal", 3, []string{"pwd"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			handler := newUserHandlerForTest()
+			sessions := &sessionServiceUserHandlerTestDouble{aal: tc.aal}
+			handler.SessionSvc = sessions
+			raw, err := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{
+				"user_id": "user-1", "role": "user", "token_type": "refresh", "iss": "test-app", "aud": "test-app",
+				"exp": time.Now().Add(time.Hour).Unix(), "iat": time.Now().Unix(), "auth_time": time.Now().Unix(), "amr": tc.methods,
+			}).SignedString([]byte("test-secret-must-be-at-least-32-bytes"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, rec := newUserHandlerTestContext(t, http.MethodPost, "/refresh-token", `{"refresh_token":"`+raw+`"}`, nil)
+			handler.RefreshToken(ctx)
+			if rec.Code != http.StatusUnauthorized || sessions.rotatedAccess != "" || sessions.destroyedID != "session-1" {
+				t.Fatalf("status=%d rotated=%q destroyed=%q", rec.Code, sessions.rotatedAccess, sessions.destroyedID)
+			}
+		})
+	}
+}
+
+func TestRefreshLegacySessionAndTokenAreAAL1(t *testing.T) {
+	handler := newUserHandlerForTest()
+	sessions := &sessionServiceUserHandlerTestDouble{}
+	handler.SessionSvc = sessions
+	raw, err := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{
+		"user_id": "user-1", "role": "user", "token_type": "refresh", "iss": "test-app", "aud": "test-app",
+		"exp": time.Now().Add(time.Hour).Unix(), "iat": time.Now().Unix(),
+	}).SignedString([]byte("test-secret-must-be-at-least-32-bytes"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, rec := newUserHandlerTestContext(t, http.MethodPost, "/refresh-token", `{"refresh_token":"`+raw+`"}`, nil)
+	handler.RefreshToken(ctx)
+	assertUserHandlerStatus(t, rec, http.StatusOK)
+	claims, err := testHandlerTokens().Claims(sessions.rotatedAccess)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := domainauth.NewFromClaims(claims, nil).AAL; got != 1 {
+		t.Fatalf("aal = %d", got)
+	}
+	if got := domainauth.NewFromClaims(claims, nil).AuthTime; !got.IsZero() {
+		t.Fatalf("a refresh token without auth_time produced auth_time %v", got)
+	}
+}
+
+func TestLoginRefreshSharesAccessAuthenticationTime(t *testing.T) {
+	handler := newUserHandlerForTest()
+	sessions := &sessionServiceUserHandlerTestDouble{}
+	handler.SessionSvc = sessions
+	authTime := time.Now().Add(-time.Minute).Unix()
+	raw, err := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{
+		"user_id": "user-1", "token_type": "access", "iss": "test-app", "aud": "test-app",
+		"exp": time.Now().Add(time.Hour).Unix(), "iat": time.Now().Unix(), "auth_time": authTime, "amr": []string{"pwd"},
+	}).SignedString([]byte("test-secret-must-be-at-least-32-bytes"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler.Service.(*userServiceTestDouble).loginToken = raw
+	ctx, rec := newUserHandlerTestContext(t, http.MethodPost, "/login", `{"identifier":"jane@example.com","password":"secret123"}`, nil)
+	handler.Login(ctx)
+	assertUserHandlerStatus(t, rec, http.StatusOK)
+	claims, err := testHandlerTokens().Claims(sessions.createdRefresh)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if claims["auth_time"] != float64(authTime) {
+		t.Fatalf("refresh authentication time changed: %v", claims["auth_time"])
+	}
+}
+
+type delayedRefreshTokens struct{ *token.Tokens }
+
+func (t delayedRefreshTokens) GenerateRefresh(userID, username, role string, after time.Time) (string, error) {
+	return jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{"user_id": userID, "token_type": "refresh", "iss": "test-app", "aud": "test-app", "exp": time.Now().Add(time.Hour).Unix(), "auth_time": 1, "amr": []string{"pwd"}}).SignedString([]byte("test-secret-must-be-at-least-32-bytes"))
+}
+
+func TestGoogleLoginTokensShareAuthenticationTime(t *testing.T) {
+	handler := newUserHandlerForTest()
+	authTime := time.Now().Add(-time.Hour).Truncate(time.Second)
+	handler.Service.(*userServiceTestDouble).googleAuthTime = authTime
+	handler.Tokens = delayedRefreshTokens{testHandlerTokens()}
+	sessions := &sessionServiceUserHandlerTestDouble{}
+	handler.SessionSvc = sessions
+	ctx, rec := newUserHandlerTestContext(t, http.MethodPost, "/google/login", `{"id_token":"google-token"}`, nil)
+	handler.GoogleLogin(ctx)
+	assertUserHandlerStatus(t, rec, http.StatusOK)
+	access, err := testHandlerTokens().Claims(sessions.createdAccess)
+	if err != nil {
+		t.Fatal(err)
+	}
+	refresh, err := testHandlerTokens().Claims(sessions.createdRefresh)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if access["auth_time"] != refresh["auth_time"] {
+		t.Fatal("authentication time differs")
+	}
+	if access["auth_time"] != float64(authTime.Unix()) {
+		t.Errorf("Google auth_time = %v", access["auth_time"])
+	}
+	if domainauth.NewFromClaims(access, nil).AAL != 1 {
+		t.Error("Google token must have AAL 1")
+	}
+	guardRecorder := httptest.NewRecorder()
+	guardContext, _ := gin.CreateTestContext(guardRecorder)
+	guardContext.Request = httptest.NewRequest(http.MethodGet, "/", nil)
+	guardContext.Request = guardContext.Request.WithContext(domainauth.WithContext(guardContext.Request.Context(), domainauth.NewFromClaims(access, nil)))
+	middleware.RequireFresh(time.Minute)(guardContext)
+	if guardRecorder.Code != http.StatusForbidden {
+		t.Fatalf("stale Google token status = %d", guardRecorder.Code)
+	}
+	if _, ok := access["amr"]; ok {
+		t.Errorf("Google access token claims an authentication method: %v", access["amr"])
+	}
+	if _, ok := refresh["amr"]; ok {
+		t.Errorf("Google refresh token claims an authentication method: %v", refresh["amr"])
+	}
+	ctx, rec = newUserHandlerTestContext(t, http.MethodPost, "/refresh-token", `{"refresh_token":"`+sessions.createdRefresh+`"}`, nil)
+	handler.RefreshToken(ctx)
+	assertUserHandlerStatus(t, rec, http.StatusOK)
+	for _, raw := range []string{sessions.rotatedAccess, sessions.rotatedRefresh} {
+		claims, err := testHandlerTokens().Claims(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if claims["auth_time"] != float64(authTime.Unix()) {
+			t.Errorf("rotated auth_time = %v", claims["auth_time"])
+		}
+		if _, ok := claims["amr"]; ok {
+			t.Errorf("rotated amr = %v", claims["amr"])
+		}
 	}
 }
 

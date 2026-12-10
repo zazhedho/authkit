@@ -79,6 +79,27 @@ func (f *refreshFlow) checkReplay() (*domainsession.Session, bool) {
 func (f *refreshFlow) lookupSession() (*domainsession.Session, bool) {
 	session, err := f.h.SessionSvc.GetSessionByRefreshToken(f.ctx.Request.Context(), f.token)
 	if err == nil {
+		aal := session.AAL
+		if aal == 0 {
+			aal = 1
+		}
+		claimedAAL := domainauth.NewFromClaims(f.claims, nil).AAL
+		invalidMFA := false
+		if methods, ok := f.claims["amr"].([]any); ok {
+			for _, method := range methods {
+				if name, ok := method.(string); ok && name == "mfa" && claimedAAL != 2 {
+					invalidMFA = true
+				}
+			}
+		}
+		if (aal != 1 && aal != 2) || claimedAAL != aal || invalidMFA {
+			if destroyErr := f.h.SessionSvc.DestroySession(f.ctx.Request.Context(), session.SessionID); destroyErr != nil {
+				f.fail("SessionSvc.DestroySession", destroyErr, domainaudit.AuditEvent{ActorUserID: f.userID, ActorRole: f.role, Message: "Failed to revoke inconsistent login session"})
+				return nil, false
+			}
+			f.reject(refreshRevokedError, domainaudit.AuditEvent{ActorUserID: f.userID, ActorRole: f.role, Message: failedRenewLoginSessionMessage, ErrorMessage: "The refresh token assurance does not match the session"})
+			return nil, false
+		}
 		return session, true
 	}
 	message := "No active session was found for the refresh token"
@@ -186,12 +207,12 @@ func (f *refreshFlow) userEvent(user domainuser.Users, message string) domainaud
 
 // issueTokens mints the new access and refresh tokens.
 func (f *refreshFlow) issueTokens(user domainuser.Users) (accessToken, refreshToken string, ok bool) {
-	accessToken, err := f.h.Tokens.Generate(user.ID, user.Name, user.Role, issuedAfter(user))
+	accessToken, err := f.h.Tokens.GenerateFromRefresh(user.ID, user.Name, user.Role, issuedAfter(user), f.claims, false)
 	if err != nil {
 		f.fail("GenerateJwtWithClaims", err, f.userEvent(user, "Failed to issue a new access token"))
 		return "", "", false
 	}
-	refreshToken, err = f.h.Tokens.GenerateRefresh(user.ID, user.Name, user.Role, issuedAfter(user))
+	refreshToken, err = f.h.Tokens.GenerateFromRefresh(user.ID, user.Name, user.Role, issuedAfter(user), f.claims, true)
 	if err != nil {
 		f.fail("GenerateRefreshJwt", err, f.userEvent(user, "Failed to issue a new refresh token"))
 		return "", "", false

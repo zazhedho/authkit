@@ -23,6 +23,7 @@ import (
 
 // Identity is what a verified ID token says about the Google account.
 type Identity struct {
+	IssuedAt      time.Time
 	Subject       string
 	Email         string
 	EmailVerified bool
@@ -233,6 +234,10 @@ func Verify(ctx context.Context, idToken string, clientIDs []string) (Identity, 
 		}
 		return Identity{}, ErrInvalidToken
 	}
+	iat, err := claims.GetIssuedAt()
+	if err != nil || iat == nil || iat.Unix() <= 0 || iat.After(time.Now().Add(30*time.Second)) {
+		return Identity{}, ErrInvalidToken
+	}
 
 	iss, _ := claims["iss"].(string)
 	if _, ok := googleIssuers[iss]; !ok {
@@ -253,6 +258,7 @@ func Verify(ctx context.Context, idToken string, clientIDs []string) (Identity, 
 	}
 
 	info := Identity{
+		IssuedAt: iat.Time,
 		Audience: aud[0],
 		Email:    claimString(claims, "email"),
 		Name:     claimString(claims, "name"),

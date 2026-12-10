@@ -158,6 +158,8 @@ type Kit struct
 	method (*T) LoadPermissions() github.com/gin-gonic/gin.HandlerFunc
 	method (*T) Migrate(ctx context.Context) error
 	method (*T) Mount(r github.com/gin-gonic/gin.IRouter) error
+	method (*T) RequireAAL(level int) github.com/gin-gonic/gin.HandlerFunc
+	method (*T) RequireFresh(maxAge time.Duration) github.com/gin-gonic/gin.HandlerFunc
 	method (*T) Role(allowed ...string) github.com/gin-gonic/gin.HandlerFunc
 type LoginLimit alias struct
 	field Limit int
@@ -210,6 +212,8 @@ const RoleStaff untyped string = "staff"
 const RoleSuperAdmin untyped string = "superadmin"
 const RoleViewer untyped string = "viewer"
 type Scope alias struct
+	field AAL int
+	field AuthTime time.Time
 	field UserID string
 	field Username string
 	field Role string

@@ -71,10 +71,14 @@ func (f *googleFixture) token(t *testing.T, mutate func(jwt.MapClaims)) string {
 
 func TestGoogleIDTokenIsVerifiedOfflineAndKeysAreCached(t *testing.T) {
 	f := newGoogleFixture(t)
+	issuedAt := time.Now().Add(-time.Hour).Truncate(time.Second)
 	for i := 0; i < 3; i++ {
-		info, err := Verify(context.Background(), f.token(t, nil), []string{"client-1"})
+		info, err := Verify(context.Background(), f.token(t, func(c jwt.MapClaims) { c["iat"] = issuedAt.Unix() }), []string{"client-1"})
 		if err != nil || info.Subject != "sub-1" || info.Email != "jane@example.com" {
 			t.Fatalf("info=%+v err=%v", info, err)
+		}
+		if !info.IssuedAt.Equal(issuedAt) {
+			t.Errorf("issued at = %v, want %v", info.IssuedAt, issuedAt)
 		}
 	}
 	if n := f.hits.Load(); n != 1 {
@@ -93,6 +97,8 @@ func TestGoogleIDTokenRejections(t *testing.T) {
 		"wrong issuer":          {func(c jwt.MapClaims) { c["iss"] = "https://evil.example" }, ErrInvalidToken},
 		"expired":               {func(c jwt.MapClaims) { c["exp"] = time.Now().Add(-time.Hour).Unix() }, ErrInvalidToken},
 		"no expiry":             {func(c jwt.MapClaims) { delete(c, "exp") }, ErrInvalidToken},
+		"no issue time":         {func(c jwt.MapClaims) { delete(c, "iat") }, ErrInvalidToken},
+		"future issue time":     {func(c jwt.MapClaims) { c["iat"] = time.Now().Add(time.Minute).Unix() }, ErrInvalidToken},
 		"email not verified":    {func(c jwt.MapClaims) { c["email_verified"] = false }, ErrInvalidToken},
 		"missing subject":       {func(c jwt.MapClaims) { delete(c, "sub") }, ErrInvalidToken},
 		"missing email":         {func(c jwt.MapClaims) { c["email"] = "" }, ErrNoEmail},

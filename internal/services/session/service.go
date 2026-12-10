@@ -37,6 +37,7 @@ func (s *Service) CreateSession(ctx context.Context, user *domainuser.Users, acc
 	}
 
 	session := &domainsession.Session{
+		AAL:          1,
 		SessionID:    sessionID,
 		UserID:       user.ID,
 		Username:     user.Name,

@@ -91,5 +91,6 @@ type AsyncRunner interface {
 type TokenIssuer interface {
 	Generate(userID, username, role string, after time.Time) (string, error)
 	GenerateRefresh(userID, username, role string, after time.Time) (string, error)
+	GenerateFromRefresh(userID, username, role string, after time.Time, source map[string]any, refresh bool) (string, error)
 	Claims(tokenString string) (map[string]any, error)
 }
