@@ -236,6 +236,9 @@ func (t *Tokens) ExpiresAt(tokenString string) (time.Time, error) {
 	if err != nil {
 		return time.Time{}, errors.New("invalid or expired token")
 	}
+	if claims["token_type"] != TokenTypeAccess && claims["token_type"] != TokenTypeRefresh {
+		return time.Time{}, errors.New("invalid token type")
+	}
 
 	exp, ok := claims["exp"].(float64)
 	if !ok {

@@ -4,8 +4,41 @@ import (
 	"context"
 	"time"
 
+	"github.com/zazhedho/authkit/internal/handlers/http/middleware"
 	"github.com/zazhedho/authkit/internal/infrastructure/mfa"
+	"github.com/zazhedho/authkit/internal/infrastructure/token"
+	servicemfa "github.com/zazhedho/authkit/internal/services/mfa"
 )
+
+type mfaChallengeTokens struct{ tokens *token.Tokens }
+
+func (a mfaChallengeTokens) GenerateMFAToken(user string, amr []string, authTime time.Time) (string, error) {
+	return a.tokens.GenerateMFAToken(user, amr, authTime)
+}
+func (a mfaChallengeTokens) ParseMFAToken(raw string) (servicemfa.Challenge, error) {
+	claims, err := a.tokens.ParseMFAToken(raw)
+	if err != nil {
+		return servicemfa.Challenge{}, err
+	}
+	amr := make([]string, 0, len(claims["amr"].([]any)))
+	for _, v := range claims["amr"].([]any) {
+		amr = append(amr, v.(string))
+	}
+	return servicemfa.Challenge{UserID: claims["user_id"].(string), JTI: claims["jti"].(string), AMR: amr, AuthTime: time.Unix(int64(claims["auth_time"].(float64)), 0), IssuedAt: time.UnixMilli(int64(claims["iat_ms"].(float64))), ExpiresAt: time.Unix(int64(claims["exp"].(float64)), 0)}, nil
+}
+
+type mfaChallengeUsers struct{ users middleware.UserStates }
+
+func (a mfaChallengeUsers) TokensValidAfter(ctx context.Context, userID string) (time.Time, error) {
+	state, err := a.users.GetAuthState(ctx, userID)
+	if err != nil {
+		return time.Time{}, err
+	}
+	if state.TokensValidAfter == nil {
+		return time.Time{}, nil
+	}
+	return *state.TokensValidAfter, nil
+}
 
 type mfaCrypto struct{}
 

@@ -12,14 +12,17 @@ import (
 )
 
 type Dependencies struct {
-	Repository  Repository
-	KeyRing     KeyRing
-	TOTP        TOTP
-	BackupCodes BackupCodes
-	Issuer      string
-	Clock       func() time.Time
-	Notifier    Notifier
-	NotFound    error
+	ChallengeTokens ChallengeTokens
+	ChallengeStore  ChallengeStore
+	ChallengeUsers  ChallengeUsers
+	Repository      Repository
+	KeyRing         KeyRing
+	TOTP            TOTP
+	BackupCodes     BackupCodes
+	Issuer          string
+	Clock           func() time.Time
+	Notifier        Notifier
+	NotFound        error
 }
 type Service struct{ deps Dependencies }
 

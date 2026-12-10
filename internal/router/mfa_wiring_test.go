@@ -12,7 +12,9 @@ import (
 func TestMFAWiring(t *testing.T) {
 	for _, enabled := range []bool{false, true} {
 		t.Run(map[bool]string{false: "disabled", true: "enabled"}[enabled], func(t *testing.T) {
+			_, redisClient := newMiniRedis(t)
 			core, _ := newCore(t, func(c *config.Config) {
+				c.Redis = redisClient
 				v := reflect.ValueOf(c).Elem().FieldByName("MFA")
 				if !v.IsValid() {
 					t.Fatal("Config.MFA missing")

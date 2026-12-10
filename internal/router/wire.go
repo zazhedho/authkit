@@ -27,6 +27,7 @@ import (
 	repositoryauth "github.com/zazhedho/authkit/internal/repositories/auth"
 	repositorycredential "github.com/zazhedho/authkit/internal/repositories/credential"
 	repositorymenu "github.com/zazhedho/authkit/internal/repositories/menu"
+	repositorymfatoken "github.com/zazhedho/authkit/internal/repositories/mfatoken"
 	repositoryotp "github.com/zazhedho/authkit/internal/repositories/otp"
 	repositorypermission "github.com/zazhedho/authkit/internal/repositories/permission"
 	repositoryreset "github.com/zazhedho/authkit/internal/repositories/reset"
@@ -81,7 +82,11 @@ func Wire(cfg config.Config) (*Core, error) {
 	}
 
 	var mfaService *servicemfa.Service
+	userRepo := repositoryuser.NewRepository(cfg.DB)
 	if cfg.MFA.Enabled {
+		if cfg.Redis == nil {
+			return nil, errors.New("authkit: MFA requires Redis")
+		}
 		keys := make(map[string][]byte, len(cfg.MFA.Keys))
 		for id, encoded := range cfg.MFA.Keys {
 			key, decodeErr := base64.StdEncoding.DecodeString(encoded)
@@ -94,14 +99,13 @@ func Wire(cfg config.Config) (*Core, error) {
 		if ringErr != nil {
 			return nil, errors.New("authkit: invalid MFA key ring")
 		}
-		mfaService, err = servicemfa.NewService(servicemfa.Dependencies{Repository: repositorycredential.NewRepository(cfg.DB), KeyRing: ring, TOTP: mfaCrypto{}, BackupCodes: mfaCrypto{}, Issuer: cfg.MFA.Issuer, Clock: time.Now, Notifier: mfaNotifier{}, NotFound: gorm.ErrRecordNotFound})
+		mfaService, err = servicemfa.NewService(servicemfa.Dependencies{Repository: repositorycredential.NewRepository(cfg.DB), KeyRing: ring, TOTP: mfaCrypto{}, BackupCodes: mfaCrypto{}, Issuer: cfg.MFA.Issuer, Clock: time.Now, Notifier: mfaNotifier{}, NotFound: gorm.ErrRecordNotFound, ChallengeTokens: mfaChallengeTokens{tokens}, ChallengeStore: repositorymfatoken.NewRepository(cfg.Redis), ChallengeUsers: mfaChallengeUsers{userRepo}})
 		if err != nil {
 			return nil, fmt.Errorf("authkit: MFA service: %w", err)
 		}
 	}
 	db := cfg.DB
 	blacklistRepo := repositoryauth.NewRepository(db)
-	userRepo := repositoryuser.NewRepository(db)
 	roleRepo := repositoryrole.NewRepository(db)
 	permissionRepo := repositorypermission.NewRepository(db)
 	menuRepo := repositorymenu.NewRepository(db)

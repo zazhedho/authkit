@@ -42,3 +42,15 @@ type Notifier interface {
 	BackupCodeUsed(context.Context, string)
 	BackupCodesRegenerated(context.Context, string)
 }
+
+type ChallengeTokens interface {
+	GenerateMFAToken(string, []string, time.Time) (string, error)
+	ParseMFAToken(string) (Challenge, error)
+}
+type ChallengeStore interface {
+	Consume(context.Context, string, time.Duration) (bool, error)
+	IsConsumed(context.Context, string) (bool, error)
+}
+type ChallengeUsers interface {
+	TokensValidAfter(context.Context, string) (time.Time, error)
+}
