@@ -54,9 +54,11 @@ type Settings struct {
 }
 
 type Handler struct {
-	Service      Service
-	SessionSvc   SessionService
-	LoginLimiter LoginLimiter
+	Events         EventEmitter
+	BeforeRegister func(context.Context, string) error
+	Service        Service
+	SessionSvc     SessionService
+	LoginLimiter   LoginLimiter
 	httpshared.AuditWriter
 	AppConfigService AppConfigService
 	OTPService       OTPService
@@ -71,6 +73,8 @@ type Handler struct {
 
 // Options are the optional dependencies and settings of the user handler.
 type Options struct {
+	Events         EventEmitter
+	BeforeRegister func(context.Context, string) error
 	// Async runs the mail sends after the response; nil runs them inline.
 	Async AsyncRunner
 	// IdentifierLimiter counts failures per identifier across all clients,
@@ -91,6 +95,8 @@ func New(
 	options Options,
 ) *Handler {
 	return &Handler{
+		Events:            options.Events,
+		BeforeRegister:    options.BeforeRegister,
 		Service:           s,
 		SessionSvc:        sessionSvc,
 		LoginLimiter:      limiter,
@@ -115,6 +121,10 @@ func (h *Handler) Register(ctx *gin.Context) {
 		return
 	}
 	if !gokit.BindJSON(ctx, logID, logPrefix, &req) {
+		return
+	}
+	if !h.registrationAllowed(reqCtx, domainuser.SanitizeEmail(req.Email)) {
+		ctx.JSON(http.StatusForbidden, gokit.Forbidden(logID, "Registration is not allowed"))
 		return
 	}
 	logus.LogContextf(ctx, logus.LevelDebug, logRequestFormat, logPrefix, gokit.JSONEncode(gokit.RedactSensitivePayload(req)))
@@ -180,6 +190,7 @@ func (h *Handler) Register(ctx *gin.Context) {
 		ctx.JSON(statusCode, res)
 		return
 	}
+	h.emit(reqCtx, domainuser.Register, data.ID)
 	h.WriteAudit(ctx, domainaudit.AuditEvent{
 		ActorUserID: data.ID,
 		ActorRole:   data.Role,
@@ -350,6 +361,7 @@ func (h *Handler) Login(ctx *gin.Context) {
 		UserAgent: ctx.Request.UserAgent(),
 	})
 	if err != nil {
+		h.emit(reqCtx, domainuser.LoginFailed, "")
 		h.handleLoginFailure(ctx, logID, logPrefix, normalizedIdentifier, loginIdentifier, err)
 		return
 	}
@@ -386,6 +398,7 @@ func (h *Handler) Login(ctx *gin.Context) {
 		respondStepFailed(ctx, logID, logPrefix, "SessionSvc.CreateSession", err)
 		return
 	}
+	h.emit(reqCtx, domainuser.Login, loginUserID)
 
 	h.WriteAudit(ctx, domainaudit.AuditEvent{
 		ActorUserID: loginUserID,
@@ -427,6 +440,7 @@ func (h *Handler) GoogleLogin(ctx *gin.Context) {
 		UserAgent: ctx.Request.UserAgent(),
 	}, registerEnabled)
 	if err != nil {
+		h.emit(reqCtx, domainuser.LoginFailed, "")
 		h.WriteAudit(ctx, domainaudit.AuditEvent{
 			Action:       domainaudit.ActionLogin,
 			Resource:     "auth",
@@ -491,6 +505,7 @@ func (h *Handler) GoogleLogin(ctx *gin.Context) {
 		respondStepFailed(ctx, logID, logPrefix, "SessionSvc.CreateSession", err)
 		return
 	}
+	h.emit(reqCtx, domainuser.Login, user.ID)
 
 	successMessage := "Google login success"
 	if isNewUser {
@@ -587,7 +602,8 @@ func (h *Handler) Logout(ctx *gin.Context) {
 	}
 
 	if h.SessionSvc != nil {
-		if errSession := h.SessionSvc.DestroySessionByToken(reqCtx, token.(string)); errSession != nil && !errors.Is(errSession, domainsession.ErrNotFound) {
+		errSession := h.SessionSvc.DestroySessionByToken(reqCtx, token.(string))
+		if errSession != nil && !errors.Is(errSession, domainsession.ErrNotFound) {
 			h.WriteAudit(ctx, domainaudit.AuditEvent{
 				Action:       domainaudit.ActionLogout,
 				Resource:     "auth",
@@ -598,6 +614,9 @@ func (h *Handler) Logout(ctx *gin.Context) {
 			logus.LogContextf(ctx, logus.LevelError, "%s; Failed to destroy session: %v", logPrefix, errSession)
 			httpshared.RespondInternalError(ctx, logID)
 			return
+		}
+		if errSession == nil {
+			h.emit(reqCtx, domainuser.SessionRevoked, domainauth.FromContext(reqCtx).UserID)
 		}
 	}
 
@@ -941,6 +960,7 @@ func (h *Handler) ChangePassword(ctx *gin.Context) {
 		respondUserMutationError(ctx, logID, err)
 		return
 	}
+	h.emit(reqCtx, domainuser.PasswordChanged, scope.UserID)
 	h.resetLoginLimiter(ctx, logPrefix, h.LoginLimiter, limiterKey)
 
 	// Every older token is void; the caller gets a fresh pair issued after the

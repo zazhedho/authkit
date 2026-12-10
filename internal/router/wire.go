@@ -53,6 +53,7 @@ type Core struct {
 	Middleware *middleware.Middleware
 	Users      httpuser.Service
 	Async      *async.Runner
+	EventAsync *async.Runner
 	Audit      AuditList
 	AppConfig  AppConfigList
 }
@@ -86,6 +87,10 @@ func Wire(cfg config.Config) (*Core, error) {
 	auditSvc := AuditList{auditCore}
 	appConfigSvc := AppConfigList{appConfigCore}
 
+	runner := async.New(asyncLimit, asyncTimeout)
+	eventRunner := async.New(asyncLimit, asyncTimeout)
+	delivery := newEventDelivery(eventRunner, cfg.Events)
+
 	// Without Redis: no limiters or sessions, and OTP/reset get nil deps. With
 	// Redis but no Mailer only the limiters and sessions are active.
 	var (
@@ -105,6 +110,7 @@ func Wire(cfg config.Config) (*Core, error) {
 		sessions := servicesession.NewService(sessionRepo, cfg.RefreshTokenTTL)
 		sessionSvc, sessionRevoker, sessionIndex = sessions, sessions, sessionRepo
 		sessionHdlr = httpsession.New(sessions, auditSvc)
+		sessionHdlr.Events = delivery
 		if m := config.OTPSender(cfg); m != nil {
 			otpSvc = serviceotp.NewService(repositoryotp.NewRepository(cfg.Redis), m, serviceotp.Config(cfg.OTP))
 		}
@@ -114,6 +120,8 @@ func Wire(cfg config.Config) (*Core, error) {
 	}
 
 	userSvc := serviceuser.NewService(userRepo, blacklistRepo, roleRepo, permissionRepo, serviceuser.Options{
+		Events:            delivery,
+		BeforeRegister:    cfg.BeforeRegister,
 		Tokens:            tokens,
 		PasswordPolicy:    cfg.PasswordPolicy,
 		DefaultRole:       cfg.DefaultRole,
@@ -140,13 +148,12 @@ func Wire(cfg config.Config) (*Core, error) {
 	if err != nil {
 		return nil, fmt.Errorf("authkit: middleware: %w", err)
 	}
-	runner := async.New(asyncLimit, asyncTimeout)
-
 	return &Core{
 		Tokens:     tokens,
 		Middleware: authMiddleware,
 		Users:      userSvc,
 		Async:      runner,
+		EventAsync: eventRunner,
 		Audit:      auditSvc,
 		AppConfig:  appConfigSvc,
 		Deps: module.Deps{
@@ -155,6 +162,8 @@ func Wire(cfg config.Config) (*Core, error) {
 			RegisterLimit: registerRateLimit(cfg),
 			AuthLimit:     authRateLimit(cfg),
 			User: httpuser.New(userSvc, sessionSvc, loginLimiter, auditSvc, httpuser.Options{
+				Events:            delivery,
+				BeforeRegister:    cfg.BeforeRegister,
 				AppConfigService:  appConfigSvc,
 				OTPService:        otpSvc,
 				ResetService:      resetSvc,

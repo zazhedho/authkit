@@ -64,6 +64,10 @@ type SessionRevoker interface {
 	DestroyAllUserSessions(ctx context.Context, userID string) error
 }
 
+type EventEmitter interface {
+	Emit(context.Context, string, string)
+}
+
 // PermissionCache drops a user's cached permission set when their role changes.
 type PermissionCache interface {
 	DeleteUser(ctx context.Context, userIDs ...string)

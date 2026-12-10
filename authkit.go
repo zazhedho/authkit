@@ -5,6 +5,7 @@ package authkit
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -39,6 +40,7 @@ type Kit struct {
 	deps       module.Deps
 
 	async     *async.Runner
+	events    *async.Runner
 	audit     AuditService
 	appConfig AppConfigService
 }
@@ -59,7 +61,7 @@ func New(cfg Config) (*Kit, error) {
 	}
 	return &Kit{
 		cfg: cfg, tokens: core.Tokens, middleware: core.Middleware, deps: core.Deps,
-		async: core.Async, audit: core.Audit, appConfig: core.AppConfig,
+		async: core.Async, events: core.EventAsync, audit: core.Audit, appConfig: core.AppConfig,
 	}, nil
 }
 
@@ -67,9 +69,11 @@ func New(cfg Config) (*Kit, error) {
 // once per group: gin panics on duplicate routes.
 func (k *Kit) Mount(r gin.IRouter) error { return router.Mount(r, k.deps) }
 
-// Close waits, bounded by ctx, for background mail sends; call it after the
+// Close waits, bounded by ctx, for background mail sends and events; call it after the
 // HTTP server has stopped.
-func (k *Kit) Close(ctx context.Context) error { return k.async.Close(ctx) }
+func (k *Kit) Close(ctx context.Context) error {
+	return errors.Join(k.async.Close(ctx), k.events.Close(ctx))
+}
 
 // Migrate is safe on every start: instances serialize on an advisory lock. ctx
 // bounds the connection checkout only.

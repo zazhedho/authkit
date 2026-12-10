@@ -87,6 +87,10 @@ type AsyncRunner interface {
 	Go(ctx context.Context, fn func(ctx context.Context)) bool
 }
 
+type EventEmitter interface {
+	Emit(context.Context, string, string)
+}
+
 // TokenIssuer issues and reads the JWTs the login and refresh flows need.
 type TokenIssuer interface {
 	Generate(userID, username, role string, after time.Time) (string, error)

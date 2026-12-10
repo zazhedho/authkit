@@ -4,6 +4,7 @@
 package config
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"time"
@@ -78,6 +79,8 @@ type PasswordPolicy = domainuser.PasswordPolicy
 type PasswordChecker = domainuser.PasswordChecker
 
 type Config struct {
+	Events         EventSink
+	BeforeRegister func(context.Context, string) error
 	PasswordPolicy PasswordPolicy
 	DB             *gorm.DB              // required
 	Redis          redis.UniversalClient // optional; a nil *redis.Client counts as unset
