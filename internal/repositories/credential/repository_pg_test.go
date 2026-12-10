@@ -2,6 +2,7 @@ package credential
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"sync"
@@ -42,7 +43,7 @@ func TestPostgresCredentialCascadeAndUniqueIdentifier(t *testing.T) {
 		t.Fatal("duplicate identifier accepted")
 	}
 	createCredential(t, repo, userID, "totp", "")
-	createCredential(t, repo, userID, "totp", "")
+	createCredential(t, repo, userID, "backup_codes", "")
 	items, err := repo.ListByUser(t.Context(), userID)
 	if err != nil || len(items) != 3 {
 		t.Fatalf("credentials: %d, %v", len(items), err)
@@ -192,5 +193,108 @@ func TestPostgresCredentialMigrationDown(t *testing.T) {
 	var exists bool
 	if err := db.Raw(`SELECT EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = current_schema() AND c.relname = 'user_credentials')`).Scan(&exists).Error; err != nil || exists {
 		t.Fatalf("table exists: %v, %v", exists, err)
+	}
+}
+
+func TestPostgresMFAUniqueCredentials(t *testing.T) {
+	_, repo, userID := credentialPostgres(t)
+	for _, kind := range []string{"totp", "backup_codes"} {
+		createCredential(t, repo, userID, kind, "")
+		if err := repo.Create(t.Context(), &domaincredential.Credential{UserID: userID, Type: kind}); !errors.Is(err, gorm.ErrDuplicatedKey) {
+			t.Fatalf("duplicate %s: %v", kind, err)
+		}
+	}
+	createCredential(t, repo, userID, "webauthn", "")
+	createCredential(t, repo, userID, "webauthn", "")
+}
+
+func TestPostgresMFAConfigAndConfirmation(t *testing.T) {
+	_, repo, userID := credentialPostgres(t)
+	item := &domaincredential.Credential{UserID: userID, Type: "totp", Config: []byte(`{"a":1,"b":2}`)}
+	if err := repo.Create(t.Context(), item); err != nil {
+		t.Fatal(err)
+	}
+	got, err := repo.GetByUserAndType(t.Context(), userID, "totp")
+	if err != nil || got.ID != item.ID {
+		t.Fatalf("lookup: %+v %v", got, err)
+	}
+	if _, err := repo.GetByUserAndType(t.Context(), userID, "backup_codes"); !errors.Is(err, gorm.ErrRecordNotFound) {
+		t.Fatalf("missing: %v", err)
+	}
+	for i := range 2 {
+		changed, err := repo.Confirm(t.Context(), item.ID)
+		if err != nil || changed != (i == 0) {
+			t.Fatalf("confirm %d: %v %v", i, changed, err)
+		}
+	}
+	changed, err := repo.ReplaceConfig(t.Context(), item.ID, []byte(`{"b":2,"a":1}`), []byte(`{"next":true}`))
+	if err != nil || !changed {
+		t.Fatalf("replace: %v %v", changed, err)
+	}
+	changed, err = repo.ReplaceConfig(t.Context(), item.ID, []byte(`{"a":1,"b":2}`), []byte(`{}`))
+	if err != nil || changed {
+		t.Fatalf("stale replace: %v %v", changed, err)
+	}
+	if err := repo.MarkUsed(t.Context(), item.ID); err != nil {
+		t.Fatal(err)
+	}
+	got, err = repo.GetByUserAndType(t.Context(), userID, "totp")
+	if err != nil || got.ConfirmedAt == nil || got.LastUsedAt == nil || string(got.Config) != `{"next": true}` {
+		t.Fatalf("state: %+v %v", got, err)
+	}
+	if changed, err := repo.ConsumeBackupCode(t.Context(), item.ID, "a"); err != nil || changed {
+		t.Fatalf("wrong type: %v %v", changed, err)
+	}
+}
+
+func TestPostgresBackupCodeConsumedOnce(t *testing.T) {
+	_, repo, userID := credentialPostgres(t)
+	item := &domaincredential.Credential{UserID: userID, Type: "backup_codes", Config: []byte(`{"hashes":["once","other"],"version":1}`)}
+	if err := repo.Create(t.Context(), item); err != nil {
+		t.Fatal(err)
+	}
+	const n = 16
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	results := make([]bool, n)
+	errs := make([]error, n)
+	for i := range n {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			results[i], errs[i] = repo.ConsumeBackupCode(context.Background(), item.ID, "once")
+		}()
+	}
+	close(start)
+	wg.Wait()
+	wins := 0
+	for i := range n {
+		if errs[i] != nil {
+			t.Fatal(errs[i])
+		}
+		if results[i] {
+			wins++
+		}
+	}
+	if wins != 1 {
+		t.Fatalf("wins=%d", wins)
+	}
+	got, err := repo.GetByUserAndType(t.Context(), userID, "backup_codes")
+	if err != nil || got.LastUsedAt == nil {
+		t.Fatalf("state: %+v %v", got, err)
+	}
+	var config struct {
+		Hashes  []string `json:"hashes"`
+		Version int      `json:"version"`
+	}
+	if err := json.Unmarshal(got.Config, &config); err != nil || len(config.Hashes) != 1 || config.Hashes[0] != "other" || config.Version != 1 {
+		t.Fatalf("config: %+v %v", config, err)
+	}
+	if err := repo.DeleteByUser(t.Context(), userID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.GetByUserAndType(t.Context(), userID, "backup_codes"); !errors.Is(err, gorm.ErrRecordNotFound) {
+		t.Fatalf("deleted lookup: %v", err)
 	}
 }
