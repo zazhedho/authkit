@@ -2,6 +2,23 @@ package authkit
 
 import (
 	"github.com/zazhedho/authkit/internal/config"
+	domainuser "github.com/zazhedho/authkit/internal/domain/user"
+)
+
+type Event = domainuser.Event
+type EventSink = config.EventSink
+
+// Event types identify authentication and account lifecycle changes.
+const (
+	EventRegister        = domainuser.Register
+	EventLogin           = domainuser.Login
+	EventLoginFailed     = domainuser.LoginFailed
+	EventPasswordChanged = domainuser.PasswordChanged
+	EventEmailVerified   = domainuser.EmailVerified
+	EventMFAEnabled      = domainuser.MFAEnabled
+	EventMFADisabled     = domainuser.MFADisabled
+	EventMFAReset        = domainuser.MFAReset
+	EventSessionRevoked  = domainuser.SessionRevoked
 )
 
 // Config is the explicit configuration; DB, AppName and JWTKey are required.

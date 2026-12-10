@@ -321,6 +321,14 @@ func main() {}
 
 `AppConfigService` also has `GetString`, `GetBool`, `DecodeJSON`, `GetByKey`, `GetByID`, `GetAll` and `Update`. Add your own rows with a migration.
 
+### Events
+
+Set `Config.Events` to an `authkit.EventSink` to receive authentication events asynchronously. Each event has a unique ID, type, user ID when known, UTC time, and an optional payload. Failed logins can have an empty user ID. Payloads contain no passwords, tokens, codes, or secrets.
+
+Delivery is best-effort and uses the bounded background runner. Work is dropped and logged when it is full; sink failures do not fail requests. Call `Kit.Close` after stopping the HTTP server to wait for accepted work. Sink implementations should honor context cancellation. Events are not durable.
+
+Set `Config.BeforeRegister` to a function accepting a context and email to reject registration. Returning an error or panicking denies the request; the error is not exposed to clients.
+
 ### Mailer
 
 `Config.Mailer` is the `authkit.Mailer` interface. `NewBrevoMailer` returns a Brevo SMTP implementation (`BrevoConfig`: `Host`, `Port`, `User`, `Pass`, `From` and optional `OTPSubject`, `ResetSubject`, `AppName`). It requires STARTTLS on every host except loopback, so OTP codes and reset links never travel in clear text. To send through another provider, implement the interface:

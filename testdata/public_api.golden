@@ -114,6 +114,8 @@ type BrevoConfig alias struct
 	field ResetSubject string
 	field AppName string
 type Config alias struct
+	field Events EventSink
+	field BeforeRegister func(context.Context, string) error
 	field PasswordPolicy PasswordPolicy
 	field DB *gorm.io/gorm.DB
 	field Redis github.com/redis/go-redis/v9.UniversalClient
@@ -144,6 +146,28 @@ type Config alias struct
 	method (T) Validate() error
 func ConfigFromEnv() (Config, error)
 var ErrMigrationsDirty error
+type Event alias struct
+	field ID string
+	tag ID json:"id"
+	field Type string
+	tag Type json:"type"
+	field UserID string
+	tag UserID json:"user_id"
+	field Time time.Time
+	tag Time json:"time"
+	field Payload map[string]any
+	tag Payload json:"payload,omitempty"
+const EventEmailVerified untyped string = "email_verified"
+const EventLogin untyped string = "login"
+const EventLoginFailed untyped string = "login_failed"
+const EventMFADisabled untyped string = "mfa_disabled"
+const EventMFAEnabled untyped string = "mfa_enabled"
+const EventMFAReset untyped string = "mfa_reset"
+const EventPasswordChanged untyped string = "password_changed"
+const EventRegister untyped string = "register"
+const EventSessionRevoked untyped string = "session_revoked"
+type EventSink alias interface
+	method Handle(context.Context, Event) error
 type FlagKeys alias struct
 	field PublicRegistration string
 	field RegisterOTP string

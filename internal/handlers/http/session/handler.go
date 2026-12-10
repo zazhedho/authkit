@@ -8,6 +8,7 @@ import (
 
 	domainaudit "github.com/zazhedho/authkit/internal/domain/audit"
 	domainauth "github.com/zazhedho/authkit/internal/domain/auth"
+	domainuser "github.com/zazhedho/authkit/internal/domain/user"
 	httpshared "github.com/zazhedho/authkit/internal/handlers/http/shared"
 
 	"github.com/gin-gonic/gin"
@@ -21,6 +22,7 @@ const (
 
 type Handler struct {
 	Service Service
+	Events  EventEmitter
 	httpshared.AuditWriter
 }
 
@@ -133,6 +135,9 @@ func (h *Handler) RevokeSession(ctx *gin.Context) {
 		httpshared.RespondInternalError(ctx, logID)
 		return
 	}
+	if h.Events != nil {
+		h.Events.Emit(reqCtx, domainuser.SessionRevoked, userID)
+	}
 
 	h.WriteAudit(ctx, domainaudit.AuditEvent{
 		Action:     domainaudit.ActionDelete,
@@ -183,6 +188,9 @@ func (h *Handler) RevokeAllOtherSessions(ctx *gin.Context) {
 		logus.LogContextf(ctx, logus.LevelError, "%s; Service.DestroyOtherSessions; Error: %+v", logPrefix, err)
 		httpshared.RespondInternalError(ctx, logID)
 		return
+	}
+	if h.Events != nil {
+		h.Events.Emit(reqCtx, domainuser.SessionRevoked, userID)
 	}
 
 	h.WriteAudit(ctx, domainaudit.AuditEvent{

@@ -19,6 +19,8 @@ import (
 )
 
 type Service struct {
+	Events          EventEmitter
+	BeforeRegister  func(context.Context, string) error
 	UserRepo        Repository
 	BlacklistRepo   TokenRevocations
 	RoleRepo        RoleRepository
@@ -44,6 +46,8 @@ type Service struct {
 
 // Options carries the explicit configuration of Service.
 type Options struct {
+	Events            EventEmitter
+	BeforeRegister    func(context.Context, string) error
 	Tokens            TokenIssuer
 	DefaultRole       string
 	GoogleClientIDs   []string
@@ -59,6 +63,8 @@ type Options struct {
 
 func NewService(userRepo Repository, blacklistRepo TokenRevocations, roleRepo RoleRepository, permissionRepo PermissionRepository, opts Options) *Service {
 	return &Service{
+		Events:            opts.Events,
+		BeforeRegister:    opts.BeforeRegister,
 		UserRepo:          userRepo,
 		BlacklistRepo:     blacklistRepo,
 		RoleRepo:          roleRepo,
@@ -675,6 +681,9 @@ func (s *Service) ResetPasswordByEmail(ctx context.Context, email, newPassword s
 		"password": hashedPwd, "password_changed_at": time.Now(),
 	}); err != nil {
 		return err
+	}
+	if s.Events != nil {
+		s.Events.Emit(ctx, domainuser.PasswordChanged, data.ID)
 	}
 	return s.afterRevocation(ctx, data.ID)
 }

@@ -78,7 +78,22 @@ func (s *Service) LoginWithGoogle(ctx context.Context, req dtouser.GoogleLogin, 
 	if !allowRegistration {
 		return domainuser.Users{}, false, domainuser.ErrPublicRegistrationDisabled
 	}
+	if !s.googleRegistrationAllowed(ctx, email) {
+		return domainuser.Users{}, false, domainuser.ErrPublicRegistrationDisabled
+	}
 	return s.registerGoogleUser(ctx, identity, email, subject, metadata)
+}
+
+func (s *Service) googleRegistrationAllowed(ctx context.Context, email string) (allowed bool) {
+	if s.BeforeRegister == nil {
+		return true
+	}
+	defer func() {
+		if recover() != nil {
+			allowed = false
+		}
+	}()
+	return s.BeforeRegister(ctx, email) == nil
 }
 
 // linkGoogleAccount attaches the Google subject to the user who already owns
@@ -152,6 +167,9 @@ func (s *Service) registerGoogleUser(ctx context.Context, identity GoogleIdentit
 
 	if err := s.UserRepo.Store(ctx, user); err != nil {
 		return domainuser.Users{}, false, err
+	}
+	if s.Events != nil {
+		s.Events.Emit(ctx, domainuser.Register, user.ID)
 	}
 
 	return user, true, nil
