@@ -12,6 +12,24 @@ type verificationService struct {
 	link *servicereset.Service
 }
 
+type emailChangeVerification struct {
+	service interface {
+		Send(context.Context, string) error
+	}
+	flags interface {
+		IsEnabled(context.Context, string, bool) (bool, error)
+	}
+	key string
+}
+
+func (s emailChangeVerification) SendVerifyEmail(ctx context.Context, email string) error {
+	enabled, err := s.flags.IsEnabled(ctx, s.key, false)
+	if err != nil || !enabled {
+		return err
+	}
+	return s.service.Send(ctx, email)
+}
+
 func (s verificationService) Send(ctx context.Context, email string) error {
 	if s.code != nil {
 		return s.code.SendVerifyEmail(ctx, email)

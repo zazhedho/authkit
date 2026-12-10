@@ -122,6 +122,10 @@ func Wire(cfg config.Config) (*Core, error) {
 		}
 	}
 
+	var emailChangeSender serviceuser.EmailVerificationSender
+	if verificationSvc != nil {
+		emailChangeSender = emailChangeVerification{service: verificationSvc, flags: appConfigSvc, key: cfg.Flags.EmailVerification}
+	}
 	userSvc := serviceuser.NewService(userRepo, blacklistRepo, roleRepo, permissionRepo, serviceuser.Options{
 		Tokens:            tokens,
 		PasswordPolicy:    cfg.PasswordPolicy,
@@ -132,6 +136,7 @@ func Wire(cfg config.Config) (*Core, error) {
 		PermissionCache:   invalidator,
 		Sessions:          sessionRevoker,
 		ReservedUsernames: cfg.ReservedUsernames,
+		EmailVerification: emailChangeSender,
 	})
 
 	// One cache serves permission sets and auth states.

@@ -2,10 +2,71 @@ package otp
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"testing"
 	"time"
+
+	domainotp "github.com/zazhedho/authkit/internal/domain/otp"
 )
+
+type replacementOTPRepo struct {
+	concurrentOTPRepo
+	read   chan struct{}
+	resume chan struct{}
+}
+
+func (r *replacementOTPRepo) GetOTP(context.Context, string) (string, error) {
+	r.mu.Lock()
+	hash := r.hash
+	r.mu.Unlock()
+	close(r.read)
+	<-r.resume
+	return hash, nil
+}
+
+func (r *replacementOTPRepo) IncrementAttempts(context.Context, string, time.Duration) (int, error) {
+	return 2, nil
+}
+
+func (r *replacementOTPRepo) SetOTP(_ context.Context, _ string, hash string, _ time.Duration) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.hash = hash
+	return nil
+}
+
+func (r *replacementOTPRepo) GetCooldownTTL(context.Context, string) (time.Duration, error) {
+	return 0, nil
+}
+
+func (r *replacementOTPRepo) SetCooldown(context.Context, string, time.Duration) error {
+	return nil
+}
+
+func TestAttemptLimitDoesNotDeleteReplacementCode(t *testing.T) {
+	repo := &replacementOTPRepo{read: make(chan struct{}), resume: make(chan struct{})}
+	repo.hash = "old-hash"
+	cfg := otpTestConfig()
+	cfg.MaxAttempts = 1
+	cfg.RateLimit = 0
+	sender := &otpSenderTestDouble{}
+	svc := NewService(repo, sender, cfg)
+	result := make(chan error, 1)
+	go func() { result <- svc.VerifyRegisterOTP(context.Background(), "jane@example.com", "000000") }()
+	<-repo.read
+	if err := svc.SendRegisterOTP(context.Background(), "jane@example.com", "app"); err != nil {
+		t.Fatal(err)
+	}
+	replacement := hashOTP("jane@example.com", sender.code, cfg.Secret)
+	close(repo.resume)
+	if err := <-result; !errors.Is(err, domainotp.ErrTooManyAttempt) {
+		t.Fatalf("error = %v, want attempt limit", err)
+	}
+	if repo.hash != replacement {
+		t.Fatalf("replacement code was deleted: %q", repo.hash)
+	}
+}
 
 type concurrentOTPRepo struct {
 	Repository

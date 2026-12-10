@@ -101,13 +101,13 @@ func (s *Service) sendOTP(ctx context.Context, email, appName string, verify boo
 	// The attempt counter is not reset by a resend: guesses against the
 	// address add up across codes until the counter's window ends.
 	if err := s.Repo.SetCooldown(ctx, key, s.Config.Cooldown); err != nil {
-		_ = s.Repo.DeleteOTP(ctx, key)
+		_, _ = s.Repo.ConsumeOTP(ctx, key, hashed)
 		_ = s.Repo.ClearSendCount(ctx, key)
 		return fmt.Errorf("set cooldown: %w", err)
 	}
 
 	if err := send(ctx, normalizedEmail, code, appName, s.Config.TTL); err != nil {
-		_ = s.Repo.DeleteOTP(ctx, key)
+		_, _ = s.Repo.ConsumeOTP(ctx, key, hashed)
 		_ = s.Repo.ClearCooldown(ctx, key)
 		_ = s.Repo.ClearSendCount(ctx, key)
 		if verify {
@@ -164,13 +164,13 @@ func (s *Service) verifyOTP(ctx context.Context, email, code string, verify bool
 	// Past the limit the counter stays until its window ends, so asking for a
 	// fresh code does not hand out fresh guesses.
 	if s.Config.MaxAttempts > 0 && attempts > s.Config.MaxAttempts {
-		_ = s.Repo.DeleteOTP(ctx, key)
+		_, _ = s.Repo.ConsumeOTP(ctx, key, hashed)
 		return domainotp.ErrTooManyAttempt
 	}
 
 	if !verifyOTP(key, cleanCode, hashed, s.Config.Secret) {
 		if s.Config.MaxAttempts > 0 && attempts >= s.Config.MaxAttempts {
-			_ = s.Repo.DeleteOTP(ctx, key)
+			_, _ = s.Repo.ConsumeOTP(ctx, key, hashed)
 			return domainotp.ErrTooManyAttempt
 		}
 		return domainotp.ErrInvalid
