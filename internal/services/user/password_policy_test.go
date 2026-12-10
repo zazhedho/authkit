@@ -55,6 +55,8 @@ func TestPasswordPolicyPersonalInfo(t *testing.T) {
 		{"username with trailing underscore", "Sample_!z47", PasswordContext{Username: "sample_"}, true},
 		{"other username", "Xq!w9r47Lp", PasswordContext{Username: "fox_tail"}, false},
 		{"empty username", "Xq!w9r47Lp", PasswordContext{}, false},
+		{"phone in national form", "A!628147852963z", PasswordContext{Phone: "08147852963"}, true},
+		{"one digit phone ignored", "Xq!w9r47Lp", PasswordContext{Phone: "(9)"}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := passwordPolicy{}
@@ -120,6 +122,7 @@ func TestHIBPChecker(t *testing.T) {
 		{"bad status", "", http.StatusServiceUnavailable, false, true},
 		{"malformed", "bad data\n", http.StatusOK, false, true},
 		{"empty", "", http.StatusOK, false, true},
+		{"oversized", strings.Repeat(strings.Repeat("F", 35)+":1\r\n", 60000), http.StatusOK, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

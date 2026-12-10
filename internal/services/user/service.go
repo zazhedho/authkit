@@ -474,7 +474,7 @@ func (s *Service) Update(ctx context.Context, actor domainauth.Actor, id string,
 			return domainuser.Users{}, domainuser.ErrInvalidUsername
 		}
 		if data.Username == nil || *data.Username != *username {
-			if err := s.requireOwnPassword(true, data, req.CurrentPassword); err != nil {
+			if err := s.requireOwnPassword(self, data, req.CurrentPassword); err != nil {
 				return domainuser.Users{}, err
 			}
 			data.Username = username

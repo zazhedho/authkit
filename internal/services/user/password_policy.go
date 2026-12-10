@@ -6,6 +6,7 @@ import (
 	"crypto/sha1" // #nosec G505 -- HIBP range API requires SHA-1.
 	"encoding/hex"
 	"fmt"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -17,6 +18,11 @@ import (
 	"golang.org/x/text/cases"
 
 	domainuser "github.com/zazhedho/authkit/internal/domain/user"
+)
+
+const (
+	maxBreachResponseBytes = 1 << 20
+	minPhoneMatchDigits    = 6
 )
 
 type PasswordContext struct{ Name, Username, Email, Phone string }
@@ -116,7 +122,11 @@ func containsPersonalInfo(password string, info PasswordContext) bool {
 		}
 		return -1
 	}, info.Phone)
-	return phone != "" && strings.Contains(password, phone)
+	return containsPhone(password, phone) || containsPhone(password, strings.TrimPrefix(domainuser.NormalizePhoneTo62(phone), "+"))
+}
+
+func containsPhone(password, digits string) bool {
+	return len(digits) >= minPhoneMatchDigits && strings.Contains(password, digits)
 }
 func containsSequence(password string) bool {
 	r := []rune(strings.ToLower(password))
@@ -171,7 +181,7 @@ func (h hibpChecker) Check(ctx context.Context, password string) (bool, error) {
 	if res.StatusCode != http.StatusOK {
 		return false, fmt.Errorf("breach service returned status %d", res.StatusCode)
 	}
-	scanner := bufio.NewScanner(res.Body)
+	scanner := bufio.NewScanner(io.LimitReader(res.Body, maxBreachResponseBytes+1))
 	found := false
 	for scanner.Scan() {
 		found = true

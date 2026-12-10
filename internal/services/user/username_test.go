@@ -84,3 +84,15 @@ func TestUsernameUpdateWrongPasswordAndNoRevocation(t *testing.T) {
 		t.Fatal("username change revoked tokens")
 	}
 }
+
+func TestUsernameUpdateByAdminNeedsNoTargetPassword(t *testing.T) {
+	repo := &userRepoMock{user: domainuser.Users{ID: "target", Role: domainuser.RoleViewer}}
+	service := &Service{UserRepo: repo}
+	actor := authActor("admin", "admin", domainuser.RoleSuperAdmin)
+	if _, err := service.Update(context.Background(), actor, "target", dtouser.Update{Username: "sample"}); err != nil {
+		t.Fatalf("admin username change: %v", err)
+	}
+	if repo.fields["username"] != "sample" {
+		t.Fatalf("username = %v", repo.fields["username"])
+	}
+}

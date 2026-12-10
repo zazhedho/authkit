@@ -347,7 +347,7 @@ func userMutationErrorResponse(logID uuid.UUID, err error) (int, *gokit.APIRespo
 	case httpshared.IsNotFound(err):
 		return http.StatusNotFound, gokit.ErrorResponse(http.StatusNotFound, gokit.MsgNotFound, logID, userNotFoundMessage)
 	case errors.Is(err, domainuser.ErrDuplicate):
-		return http.StatusConflict, gokit.ErrorResponse(http.StatusConflict, gokit.MsgExists, logID, "email or phone already exists")
+		return http.StatusConflict, gokit.ErrorResponse(http.StatusConflict, gokit.MsgExists, logID, "email, phone or username already exists")
 	case errors.Is(err, domainuser.ErrRoleAboveActor), errors.Is(err, domainuser.ErrSelfRoleChange), errors.Is(err, domainuser.ErrAccessDenied):
 		return http.StatusForbidden, gokit.Forbidden(logID, gokit.MsgAccessDenied)
 	case errors.Is(err, domainuser.ErrLastSuperAdmin):
