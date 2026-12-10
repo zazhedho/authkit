@@ -115,6 +115,7 @@ func Wire(cfg config.Config) (*Core, error) {
 
 	userSvc := serviceuser.NewService(userRepo, blacklistRepo, roleRepo, permissionRepo, serviceuser.Options{
 		Tokens:          tokens,
+		PasswordPolicy:  cfg.PasswordPolicy,
 		DefaultRole:     cfg.DefaultRole,
 		GoogleClientIDs: cfg.GoogleClientIDs,
 		PhoneLogin:      cfg.PhoneLogin,

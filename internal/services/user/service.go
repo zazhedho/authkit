@@ -37,7 +37,8 @@ type Service struct {
 	// not verified, so it is off by default.
 	PhoneLogin bool
 	// NewID makes record ids; nil uses a UUID v7.
-	NewID func() string
+	NewID          func() string
+	PasswordPolicy domainuser.PasswordPolicy
 }
 
 // Options carries the explicit configuration of Service.
@@ -50,7 +51,8 @@ type Options struct {
 	PermissionCache PermissionCache
 	Sessions        SessionRevoker
 	// NewID makes record ids; nil uses a UUID v7.
-	NewID func() string
+	NewID          func() string
+	PasswordPolicy domainuser.PasswordPolicy
 }
 
 func NewService(userRepo Repository, blacklistRepo TokenRevocations, roleRepo RoleRepository, permissionRepo PermissionRepository, opts Options) *Service {
@@ -67,6 +69,7 @@ func NewService(userRepo Repository, blacklistRepo TokenRevocations, roleRepo Ro
 		GoogleVerifier:  opts.GoogleVerifier,
 		PhoneLogin:      opts.PhoneLogin,
 		NewID:           opts.NewID,
+		PasswordPolicy:  opts.PasswordPolicy,
 	}
 }
 
@@ -95,7 +98,7 @@ func (s *Service) RegisterUser(ctx context.Context, req dtouser.Register) (domai
 	if email == "" {
 		return domainuser.Users{}, domainuser.ErrEmailRequired
 	}
-	if err := ValidatePasswordStrength(req.Password); err != nil {
+	if err := (passwordPolicy{s.PasswordPolicy}).Validate(ctx, req.Password, PasswordContext{Name: req.Name, Email: email, Phone: req.Phone}); err != nil {
 		return domainuser.Users{}, err
 	}
 	// Hashing comes before the duplicate check so a taken address costs the
@@ -150,7 +153,7 @@ func (s *Service) AdminCreateUser(ctx context.Context, actor domainauth.Actor, r
 	if email == "" {
 		return domainuser.Users{}, domainuser.ErrEmailRequired
 	}
-	if err := ValidatePasswordStrength(req.Password); err != nil {
+	if err := (passwordPolicy{s.PasswordPolicy}).Validate(ctx, req.Password, PasswordContext{Name: req.Name, Email: email, Phone: req.Phone}); err != nil {
 		return domainuser.Users{}, err
 	}
 	hashedPwd, err := hashPassword(req.Password)
@@ -595,10 +598,6 @@ func (s *Service) ChangePassword(ctx context.Context, id string, req dtouser.Cha
 	if req.CurrentPassword == req.NewPassword {
 		return time.Time{}, domainuser.ErrSamePassword
 	}
-	if err := ValidatePasswordStrength(req.NewPassword); err != nil {
-		return time.Time{}, err
-	}
-
 	data, err := s.UserRepo.GetByID(ctx, id)
 	if err != nil {
 		return time.Time{}, err
@@ -607,6 +606,10 @@ func (s *Service) ChangePassword(ctx context.Context, id string, req dtouser.Cha
 		if errors.Is(err, bcrypt.ErrMismatchedHashAndPassword) {
 			return time.Time{}, domainuser.ErrPasswordIncorrect
 		}
+		return time.Time{}, err
+	}
+
+	if err := (passwordPolicy{s.PasswordPolicy}).Validate(ctx, req.NewPassword, PasswordContext{Name: data.Name, Email: data.Email, Phone: data.Phone}); err != nil {
 		return time.Time{}, err
 	}
 
@@ -627,11 +630,11 @@ func (s *Service) ChangePassword(ctx context.Context, id string, req dtouser.Cha
 // ResetPasswordByEmail sets a new password for the account with that e-mail,
 // voids its tokens in the same write and ends its sessions.
 func (s *Service) ResetPasswordByEmail(ctx context.Context, email, newPassword string) error {
-	if err := ValidatePasswordStrength(newPassword); err != nil {
-		return err
-	}
 	data, err := s.UserRepo.GetByEmail(ctx, domainuser.SanitizeEmail(email))
 	if err != nil {
+		return err
+	}
+	if err := (passwordPolicy{s.PasswordPolicy}).Validate(ctx, newPassword, PasswordContext{Name: data.Name, Email: data.Email, Phone: data.Phone}); err != nil {
 		return err
 	}
 	hashedPwd, err := hashPassword(newPassword)
@@ -704,7 +707,9 @@ func (s *Service) VerifyPassword(ctx context.Context, id, password string) error
 
 // ValidatePassword checks a new password against the strength rules and
 // bcrypt's length limit without storing anything.
-func (s *Service) ValidatePassword(password string) error { return ValidatePasswordStrength(password) }
+func (s *Service) ValidatePassword(password string) error {
+	return (passwordPolicy{s.PasswordPolicy}).Validate(context.Background(), password, PasswordContext{})
+}
 
 func derefTime(t *time.Time) time.Time {
 	if t == nil {

@@ -485,6 +485,14 @@ List endpoints take `page`, `limit`, `search`, `order_by`, `order_direction` and
 | `SessionMaxLifetime` | `SESSION_MAX_LIFETIME_HOURS` | 720h (30 days) | no |
 | `FailClosedLimiters` | `LIMITER_FAIL_CLOSED` | false (fail open) | no |
 | `PhoneLogin` | `LOGIN_WITH_PHONE` | false | no |
+| `PasswordPolicy.MinLength`, `MaxLength` | `PASSWORD_MIN_LENGTH`, `PASSWORD_MAX_LENGTH` | 8, 64 characters | no |
+| `PasswordPolicy.RequireComposition` | `PASSWORD_REQUIRE_COMPOSITION` | true | no |
+| `PasswordPolicy.DenyPersonalInfo` | `PASSWORD_DENY_PERSONAL_INFO` | true | no |
+| `PasswordPolicy.DenySequences` | `PASSWORD_DENY_SEQUENCES` | true | no |
+| `PasswordPolicy.MaxRepeatedDigits` | `PASSWORD_MAX_REPEATED_DIGITS` | 2; 0 disables | no |
+| `PasswordPolicy.BreachCheck` | `PASSWORD_BREACH_CHECK` | true | no |
+| `PasswordPolicy.BreachFailClosed` | `PASSWORD_BREACH_FAIL_CLOSED` | false | no |
+| `PasswordPolicy.Checker` | none | HIBP | no |
 | `DefaultRole` | none | `viewer` | no (not `superadmin` or `admin`) |
 | `GoogleClientIDs` | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_IDS` (comma list) | none (Google login off) | no |
 | `EmailAppName` | `AUTH_EMAIL_APP_NAME` | `AppName` | no |
@@ -511,6 +519,8 @@ List endpoints take `page`, `limit`, `search`, `order_by`, `order_direction` and
 | `Flags.PublicRegistration` | `CONFIG_PUBLIC_REGISTRATION` | `auth.public_registration_enabled` | no |
 | `Flags.RegisterOTP` | `CONFIG_REGISTER_OTP` | `auth.register_otp_enabled` | no |
 | `Flags.PasswordResetEmail` | `CONFIG_PASSWORD_RESET_EMAIL` | `auth.password_reset_email_enabled` | no |
+
+Password policy boolean switches and `MaxRepeatedDigits` are pointers: nil uses the default, and a pointer to false or 0 disables the rule. Passwords also have a 72-byte bcrypt limit. The default breach checker sends only the first five SHA-1 hex characters to `api.pwnedpasswords.com`, with padding. Network errors are logged and allowed unless `BreachFailClosed` is set. Set `BreachCheck` to false for an air-gapped host, or supply a `PasswordChecker` implementation.
 
 `Flags.*` are keys of rows in `app_configs`, not on/off values. Log output goes through `github.com/zazhedho/logus`: set the threshold (default info) with the `LOG_LEVEL` environment variable or `logus.SetLevel` before the first log line. Debug level logs request and response payloads, so keep it off in production.
 

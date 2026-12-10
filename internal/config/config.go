@@ -11,6 +11,7 @@ import (
 	"github.com/redis/go-redis/v9"
 	"gorm.io/gorm"
 
+	domainuser "github.com/zazhedho/authkit/internal/domain/user"
 	"github.com/zazhedho/authkit/internal/infrastructure/mailer"
 )
 
@@ -73,9 +74,13 @@ type FlagKeys struct {
 // Config is the explicit configuration. DB, AppName and JWTKey are required;
 // other zero values take defaults. OTP.Secret and Reset.Secret have no default
 // and are required when both Redis and Mailer are set.
+type PasswordPolicy = domainuser.PasswordPolicy
+type PasswordChecker = domainuser.PasswordChecker
+
 type Config struct {
-	DB    *gorm.DB              // required
-	Redis redis.UniversalClient // optional; a nil *redis.Client counts as unset
+	PasswordPolicy PasswordPolicy
+	DB             *gorm.DB              // required
+	Redis          redis.UniversalClient // optional; a nil *redis.Client counts as unset
 	// Mailer sends both OTP and reset emails. OTPMailer and ResetMailer, when
 	// set, take precedence for their own flow, so the two can use different
 	// senders or only one can be enabled.

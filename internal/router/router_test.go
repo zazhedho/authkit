@@ -93,6 +93,7 @@ func newCore(t *testing.T, mutate func(*config.Config)) (*Core, *testutil.Driver
 	t.Helper()
 	db, drv := testutil.NewDB(t)
 	cfg := config.Config{DB: db, AppName: "testapp", JWTKey: testJWTKey}
+	cfg.PasswordPolicy.Checker = testPasswordChecker{}
 	if mutate != nil {
 		mutate(&cfg)
 	}

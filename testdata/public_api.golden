@@ -114,6 +114,7 @@ type BrevoConfig alias struct
 	field ResetSubject string
 	field AppName string
 type Config alias struct
+	field PasswordPolicy PasswordPolicy
 	field DB *gorm.io/gorm.DB
 	field Redis github.com/redis/go-redis/v9.UniversalClient
 	field Mailer Mailer
@@ -178,6 +179,18 @@ type OTPConfig alias struct
 	field Secret string
 type OTPMailer alias interface
 	method SendOTP(ctx context.Context, to string, code string, appName string, ttl time.Duration) error
+type PasswordChecker alias interface
+	method Check(context.Context, string) (bool, error)
+type PasswordPolicy alias struct
+	field MinLength int
+	field MaxLength int
+	field RequireComposition *bool
+	field DenyPersonalInfo *bool
+	field DenySequences *bool
+	field MaxRepeatedDigits *int
+	field BreachCheck *bool
+	field BreachFailClosed bool
+	field Checker PasswordChecker
 type PasswordResetConfig alias struct
 	field TTL time.Duration
 	field Cooldown time.Duration

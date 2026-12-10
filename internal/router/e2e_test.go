@@ -211,7 +211,7 @@ func newE2E(t *testing.T, withRedis bool) *e2e {
 		svc := servicesession.NewService(repo, time.Hour)
 		sessionSvc, revoker, index = svc, svc, repo
 	}
-	userSvc := serviceuser.NewService(h.users, blacklist, noRoles{}, noPermissions{}, serviceuser.Options{Tokens: tokens, Sessions: revoker})
+	userSvc := serviceuser.NewService(h.users, blacklist, noRoles{}, noPermissions{}, serviceuser.Options{Tokens: tokens, Sessions: revoker, PasswordPolicy: domainuser.PasswordPolicy{Checker: testPasswordChecker{}}})
 	handler := httpuser.New(userSvc, sessionSvc, nil, discardAudit{}, httpuser.Options{
 		Tokens: tokens,
 		Settings: httpuser.Settings{
@@ -473,3 +473,7 @@ func checkImpersonationEndsOnSessionRevoked(t *testing.T) {
 	}
 	h.requireMe(t, imp.Access, http.StatusUnauthorized, "after the actor's session was revoked")
 }
+
+type testPasswordChecker struct{}
+
+func (testPasswordChecker) Check(context.Context, string) (bool, error) { return false, nil }

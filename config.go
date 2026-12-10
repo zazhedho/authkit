@@ -8,6 +8,9 @@ import (
 // A typed nil Redis or mailer counts as unset.
 type Config = config.Config
 
+type PasswordPolicy = config.PasswordPolicy
+type PasswordChecker = config.PasswordChecker
+
 type OTPConfig = config.OTPConfig
 
 type PasswordResetConfig = config.PasswordResetConfig

@@ -276,7 +276,7 @@ func (m *permissionRepoUserMock) GetUserPermissions(ctx context.Context, userID 
 }
 
 func TestAdminCreateUserRequiresAssignRolePermissionForNonViewer(t *testing.T) {
-	service := &Service{
+	service := &Service{PasswordPolicy: legacyTestPolicy(),
 		Tokens:        testUserTokens(t),
 		UserRepo:      &userRepoMock{},
 		BlacklistRepo: &authRepoMock{},
@@ -299,7 +299,7 @@ func TestAdminCreateUserRequiresAssignRolePermissionForNonViewer(t *testing.T) {
 }
 
 func TestUpdateRequiresAssignRolePermissionWhenChangingRole(t *testing.T) {
-	service := &Service{
+	service := &Service{PasswordPolicy: legacyTestPolicy(),
 		Tokens: testUserTokens(t),
 		UserRepo: &userRepoMock{
 			user: domainuser.Users{ID: "user-1", Role: domainuser.RoleViewer},
@@ -318,7 +318,7 @@ func TestUpdateRequiresAssignRolePermissionWhenChangingRole(t *testing.T) {
 }
 
 func TestUpdateRejectsSuperadminAssignmentForNonSuperadmin(t *testing.T) {
-	service := &Service{
+	service := &Service{PasswordPolicy: legacyTestPolicy(),
 		Tokens: testUserTokens(t),
 		UserRepo: &userRepoMock{
 			user: domainuser.Users{ID: "user-1", Role: domainuser.RoleViewer},
@@ -339,7 +339,7 @@ func TestUpdateRejectsSuperadminAssignmentForNonSuperadmin(t *testing.T) {
 }
 
 func TestRegisterUserNormalizesEmailToLowercase(t *testing.T) {
-	service := &Service{
+	service := &Service{PasswordPolicy: legacyTestPolicy(),
 		Tokens:        testUserTokens(t),
 		UserRepo:      &userRepoMock{},
 		BlacklistRepo: &authRepoMock{},
@@ -365,7 +365,7 @@ func TestRegisterUserNormalizesEmailToLowercase(t *testing.T) {
 }
 
 func TestAdminCreateUserNormalizesEmailToLowercase(t *testing.T) {
-	service := &Service{
+	service := &Service{PasswordPolicy: legacyTestPolicy(),
 		Tokens:        testUserTokens(t),
 		UserRepo:      &userRepoMock{},
 		BlacklistRepo: &authRepoMock{},
@@ -394,7 +394,7 @@ func TestAdminCreateUserNormalizesEmailToLowercase(t *testing.T) {
 }
 
 func TestUpdateNormalizesEmailToLowercase(t *testing.T) {
-	service := &Service{
+	service := &Service{PasswordPolicy: legacyTestPolicy(),
 		Tokens: testUserTokens(t),
 		UserRepo: &userRepoMock{
 			user: domainuser.Users{ID: "user-1", Role: domainuser.RoleViewer, Email: "old@example.com"},
@@ -423,7 +423,7 @@ func TestLoginUserAcceptsEmailIdentifier(t *testing.T) {
 		t.Fatalf("failed to hash password: %v", err)
 	}
 
-	service := &Service{
+	service := &Service{PasswordPolicy: legacyTestPolicy(),
 		Tokens: testUserTokens(t),
 		UserRepo: &userRepoMock{
 			emailUser: domainuser.Users{
@@ -462,7 +462,7 @@ func TestLoginUserAcceptsPhoneIdentifier(t *testing.T) {
 		t.Fatalf("failed to hash password: %v", err)
 	}
 
-	service := &Service{
+	service := &Service{PasswordPolicy: legacyTestPolicy(),
 		Tokens:     testUserTokens(t),
 		PhoneLogin: true,
 		UserRepo: &userRepoMock{
@@ -493,7 +493,7 @@ func TestLoginUserAcceptsPhoneIdentifier(t *testing.T) {
 }
 
 func TestLoginUserRejectsInvalidRandomIdentifier(t *testing.T) {
-	service := &Service{
+	service := &Service{PasswordPolicy: legacyTestPolicy(),
 		Tokens:         testUserTokens(t),
 		UserRepo:       &userRepoMock{},
 		BlacklistRepo:  &authRepoMock{},
@@ -512,7 +512,7 @@ func TestLoginUserRejectsInvalidRandomIdentifier(t *testing.T) {
 
 func TestImpersonateUserGeneratesTokenWithOriginalUserClaims(t *testing.T) {
 
-	service := &Service{
+	service := &Service{PasswordPolicy: legacyTestPolicy(),
 		Tokens: testUserTokens(t),
 		UserRepo: &userRepoMock{
 			usersByID: map[string]domainuser.Users{
@@ -552,7 +552,7 @@ func TestImpersonateUserGeneratesTokenWithOriginalUserClaims(t *testing.T) {
 }
 
 func TestImpersonateUserRejectsSuperadminTargetForNonSuperadmin(t *testing.T) {
-	service := &Service{
+	service := &Service{PasswordPolicy: legacyTestPolicy(),
 		Tokens: testUserTokens(t),
 		UserRepo: &userRepoMock{
 			usersByID: map[string]domainuser.Users{
@@ -577,7 +577,7 @@ func TestImpersonateUserRejectsSuperadminTargetForNonSuperadmin(t *testing.T) {
 
 func TestStopImpersonationReturnsOriginalUserToken(t *testing.T) {
 
-	service := &Service{
+	service := &Service{PasswordPolicy: legacyTestPolicy(),
 		Tokens: testUserTokens(t),
 		UserRepo: &userRepoMock{
 			usersByID: map[string]domainuser.Users{
@@ -624,7 +624,7 @@ func TestLoginWithGoogleReturnsExistingUser(t *testing.T) {
 	}
 	defer func() { googleIDTokenVerifier = originalVerifier }()
 
-	service := &Service{
+	service := &Service{PasswordPolicy: legacyTestPolicy(),
 		Tokens: testUserTokens(t),
 		UserRepo: &userRepoMock{
 			emailUser: domainuser.Users{
@@ -665,7 +665,7 @@ func TestLoginWithGoogleCreatesNewViewerUser(t *testing.T) {
 	defer func() { googleIDTokenVerifier = originalVerifier }()
 
 	userRepo := &userRepoMock{emailErr: domainuser.ErrNotFound}
-	service := &Service{
+	service := &Service{PasswordPolicy: legacyTestPolicy(),
 		Tokens:        testUserTokens(t),
 		UserRepo:      userRepo,
 		BlacklistRepo: &authRepoMock{},
@@ -707,7 +707,7 @@ func TestLoginWithGoogleRejectsNewUserWhenPublicRegistrationDisabled(t *testing.
 	defer func() { googleIDTokenVerifier = originalVerifier }()
 
 	userRepo := &userRepoMock{emailErr: domainuser.ErrNotFound}
-	service := &Service{
+	service := &Service{PasswordPolicy: legacyTestPolicy(),
 		Tokens:        testUserTokens(t),
 		UserRepo:      userRepo,
 		BlacklistRepo: &authRepoMock{},
@@ -745,7 +745,7 @@ func TestResetPasswordByEmailNormalizesEmailAndUpdatesPassword(t *testing.T) {
 			Role:     domainuser.RoleViewer,
 		},
 	}
-	service := &Service{
+	service := &Service{PasswordPolicy: legacyTestPolicy(),
 		Tokens:         testUserTokens(t),
 		UserRepo:       userRepo,
 		BlacklistRepo:  &authRepoMock{},
@@ -1062,12 +1062,12 @@ func testUserTokens(t *testing.T) *token.Tokens {
 
 func newTestUserService(t *testing.T, userRepo Repository, blacklistRepo TokenRevocations, roleRepo RoleRepository, permissionRepo PermissionRepository) *Service {
 	t.Helper()
-	return NewService(userRepo, blacklistRepo, roleRepo, permissionRepo, Options{Tokens: testUserTokens(t)})
+	return NewService(userRepo, blacklistRepo, roleRepo, permissionRepo, Options{PasswordPolicy: legacyTestPolicy(), Tokens: testUserTokens(t)})
 }
 
 func TestRegisterUserUsesConfiguredDefaultRole(t *testing.T) {
 	userRepo := &userRepoMock{}
-	service := &Service{
+	service := &Service{PasswordPolicy: legacyTestPolicy(),
 		Tokens:      testUserTokens(t),
 		DefaultRole: "Member",
 		UserRepo:    userRepo,
@@ -1090,7 +1090,7 @@ func TestRegisterUserUsesConfiguredDefaultRole(t *testing.T) {
 }
 
 func TestAdminCreateUserDoesNotRequireAssignRoleForConfiguredDefaultRole(t *testing.T) {
-	service := &Service{
+	service := &Service{PasswordPolicy: legacyTestPolicy(),
 		Tokens:      testUserTokens(t),
 		DefaultRole: "member",
 		UserRepo:    &userRepoMock{},
@@ -1124,7 +1124,7 @@ func TestLoginWithGooglePassesConfiguredClientIDsAndDefaultRole(t *testing.T) {
 	}
 	defer func() { googleIDTokenVerifier = originalVerifier }()
 
-	service := &Service{
+	service := &Service{PasswordPolicy: legacyTestPolicy(),
 		Tokens:          testUserTokens(t),
 		DefaultRole:     "member",
 		GoogleClientIDs: []string{"client-a", "client-b"},
@@ -1150,7 +1150,7 @@ func TestLoginWithGooglePassesConfiguredClientIDsAndDefaultRole(t *testing.T) {
 
 func TestRegisterUserTreatsPrivilegedDefaultRoleAsViewer(t *testing.T) {
 	for _, configured := range []string{"superadmin", "admin", " SuperAdmin ", "ADMIN"} {
-		service := &Service{
+		service := &Service{PasswordPolicy: legacyTestPolicy(),
 			Tokens:      testUserTokens(t),
 			DefaultRole: configured,
 			UserRepo:    &userRepoMock{},
@@ -1176,7 +1176,7 @@ func TestRegisterUserTreatsPrivilegedDefaultRoleAsViewer(t *testing.T) {
 }
 
 func TestPrivilegedDefaultRoleDoesNotSkipAssignRoleCheck(t *testing.T) {
-	service := &Service{
+	service := &Service{PasswordPolicy: legacyTestPolicy(),
 		Tokens:      testUserTokens(t),
 		DefaultRole: "admin",
 		UserRepo:    &userRepoMock{},
@@ -1196,7 +1196,7 @@ func TestPrivilegedDefaultRoleDoesNotSkipAssignRoleCheck(t *testing.T) {
 
 func TestRegisterUserFailsWhenDefaultRoleDoesNotExist(t *testing.T) {
 	userRepo := &userRepoMock{}
-	service := &Service{
+	service := &Service{PasswordPolicy: legacyTestPolicy(),
 		Tokens:         testUserTokens(t),
 		DefaultRole:    "ghost",
 		UserRepo:       userRepo,
@@ -1261,7 +1261,7 @@ func TestRegisterUserUsesInjectedIDGenerator(t *testing.T) {
 	userRepo := &userRepoMock{}
 	service := NewService(userRepo, &authRepoMock{}, &roleRepoUserMock{roles: map[string]domainrole.Role{
 		"viewer": {ID: "role-viewer", Name: "viewer"},
-	}}, &permissionRepoUserMock{}, Options{Tokens: testUserTokens(t), NewID: func() string { return "user-fixed" }})
+	}}, &permissionRepoUserMock{}, Options{PasswordPolicy: legacyTestPolicy(), Tokens: testUserTokens(t), NewID: func() string { return "user-fixed" }})
 
 	user, err := service.RegisterUser(context.Background(), dtouser.Register{
 		Name: "Jane Doe", Email: "jane@example.com", Phone: "08123456789", Password: "Password1!",
@@ -1276,7 +1276,7 @@ func TestRegisterUserUsesInjectedIDGenerator(t *testing.T) {
 
 // Regression: see TestRoleServiceCreateDoesNotTurnEntitiesIntoMarkup.
 func TestRegisterUserDoesNotTurnEntitiesIntoMarkup(t *testing.T) {
-	service := &Service{
+	service := &Service{PasswordPolicy: legacyTestPolicy(),
 		Tokens:        testUserTokens(t),
 		UserRepo:      &userRepoMock{},
 		BlacklistRepo: &authRepoMock{},
