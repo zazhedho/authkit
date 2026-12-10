@@ -8,7 +8,7 @@ import (
 type Event = domainuser.Event
 type EventSink = config.EventSink
 
-// Event types identify authentication and account lifecycle changes.
+// Event types delivered to Config.Events.
 const (
 	EventRegister        = domainuser.Register
 	EventLogin           = domainuser.Login

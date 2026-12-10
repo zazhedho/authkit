@@ -583,7 +583,8 @@ func (h *Handler) Logout(ctx *gin.Context) {
 	}
 
 	if h.SessionSvc != nil {
-		if errSession := h.SessionSvc.DestroySessionByToken(reqCtx, token.(string)); errSession != nil && !errors.Is(errSession, domainsession.ErrNotFound) {
+		errSession := h.SessionSvc.DestroySessionByToken(reqCtx, token.(string))
+		if errSession != nil && !errors.Is(errSession, domainsession.ErrNotFound) {
 			h.WriteAudit(ctx, domainaudit.AuditEvent{
 				Action:       domainaudit.ActionLogout,
 				Resource:     "auth",
@@ -595,7 +596,9 @@ func (h *Handler) Logout(ctx *gin.Context) {
 			httpshared.RespondInternalError(ctx, logID)
 			return
 		}
-		h.emit(reqCtx, domainuser.SessionRevoked, domainauth.FromContext(reqCtx).UserID)
+		if errSession == nil {
+			h.emit(reqCtx, domainuser.SessionRevoked, domainauth.FromContext(reqCtx).UserID)
+		}
 	}
 
 	if refresh := strings.TrimSpace(body.RefreshToken); refresh != "" {

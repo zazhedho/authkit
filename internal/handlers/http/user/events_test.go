@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	domainauth "github.com/zazhedho/authkit/internal/domain/auth"
+	domainsession "github.com/zazhedho/authkit/internal/domain/session"
 	domainuser "github.com/zazhedho/authkit/internal/domain/user"
 )
 
@@ -104,6 +105,20 @@ func TestLogoutEmitsSessionRevoked(t *testing.T) {
 	ctx.Set("token", "dummy")
 	h.Logout(ctx)
 	if rec.Code != http.StatusOK || len(recorded.kinds) != 1 || recorded.kinds[0] != domainuser.SessionRevoked || recorded.users[0] != "user-1" {
+		t.Fatalf("status %d events %+v", rec.Code, recorded)
+	}
+}
+
+func TestLogoutMissingSessionDoesNotEmitSessionRevoked(t *testing.T) {
+	h := newUserHandlerForTest()
+	h.SessionSvc = &sessionServiceUserHandlerTestDouble{destroyTokenErr: domainsession.ErrNotFound}
+	recorded := &recordedEvents{}
+	h.Events = recorded
+	scope := domainauth.Scope{UserID: "user-1"}
+	ctx, rec := newUserHandlerTestContext(t, http.MethodPost, "/logout", "", &scope)
+	ctx.Set("token", "dummy")
+	h.Logout(ctx)
+	if rec.Code != http.StatusOK || len(recorded.kinds) != 0 {
 		t.Fatalf("status %d events %+v", rec.Code, recorded)
 	}
 }

@@ -53,6 +53,7 @@ type Core struct {
 	Middleware *middleware.Middleware
 	Users      httpuser.Service
 	Async      *async.Runner
+	EventAsync *async.Runner
 	Audit      AuditList
 	AppConfig  AppConfigList
 }
@@ -87,7 +88,8 @@ func Wire(cfg config.Config) (*Core, error) {
 	appConfigSvc := AppConfigList{appConfigCore}
 
 	runner := async.New(asyncLimit, asyncTimeout)
-	delivery := newEventDelivery(runner, cfg.Events)
+	eventRunner := async.New(asyncLimit, asyncTimeout)
+	delivery := newEventDelivery(eventRunner, cfg.Events)
 
 	// Without Redis: no limiters or sessions, and OTP/reset get nil deps. With
 	// Redis but no Mailer only the limiters and sessions are active.
@@ -151,6 +153,7 @@ func Wire(cfg config.Config) (*Core, error) {
 		Middleware: authMiddleware,
 		Users:      userSvc,
 		Async:      runner,
+		EventAsync: eventRunner,
 		Audit:      auditSvc,
 		AppConfig:  appConfigSvc,
 		Deps: module.Deps{
