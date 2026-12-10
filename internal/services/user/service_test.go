@@ -32,19 +32,20 @@ func impersonatedActor(userID, username, role, originalUserID, originalUsername,
 }
 
 type userRepoMock struct {
-	user      domainuser.Users
-	usersByID map[string]domainuser.Users
-	users     []domainuser.Users
-	updated   domainuser.Users
-	deletedID string
-	emailUser domainuser.Users
-	emailErr  error
-	phoneUser domainuser.Users
-	phoneErr  error
-	storeErr  error
-	updateErr error
-	deleteErr error
-	getAllErr error
+	verifiedEmail string
+	user          domainuser.Users
+	usersByID     map[string]domainuser.Users
+	users         []domainuser.Users
+	updated       domainuser.Users
+	deletedID     string
+	emailUser     domainuser.Users
+	emailErr      error
+	phoneUser     domainuser.Users
+	phoneErr      error
+	storeErr      error
+	updateErr     error
+	deleteErr     error
+	getAllErr     error
 
 	excludedRole string
 	subjectUser  domainuser.Users
@@ -1329,4 +1330,9 @@ func TestGetUserForActorHidesSuperadmins(t *testing.T) {
 	if got, err := svc.GetUserForActor(context.Background(), authActor("r", "R", domainuser.RoleSuperAdmin), "root"); err != nil || got.ID != "root" {
 		t.Fatalf("a superadmin sees it: %v %v", got.ID, err)
 	}
+}
+
+func (m *userRepoMock) MarkEmailVerified(_ context.Context, email string) error {
+	m.verifiedEmail = email
+	return nil
 }

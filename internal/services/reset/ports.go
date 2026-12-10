@@ -20,3 +20,7 @@ type Repository interface {
 type Mailer interface {
 	SendPasswordReset(ctx context.Context, to, token, appName, resetURL string, ttl time.Duration) error
 }
+
+type VerificationMailer interface {
+	SendVerifyEmailLink(context.Context, string, string, string, string, time.Duration) error
+}

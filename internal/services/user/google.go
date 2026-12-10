@@ -189,7 +189,7 @@ func (s *Service) finishGoogleLogin(ctx context.Context, user domainuser.Users, 
 		"last_login_user_agent": metadata.UserAgent,
 		"login_provider":        "google",
 	}
-	if user.EmailVerifiedAt == nil {
+	if user.EmailVerifiedAt == nil && identity.EmailVerified == "true" && domainuser.SanitizeEmail(user.Email) != "" && domainuser.SanitizeEmail(user.Email) == domainuser.SanitizeEmail(identity.Email) {
 		fields["email_verified_at"] = now
 		user.EmailVerifiedAt = &now
 	}

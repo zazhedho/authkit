@@ -81,6 +81,11 @@ type ResetService interface {
 	RestoreReset(ctx context.Context, token, email string) error
 }
 
+type VerificationService interface {
+	Send(context.Context, string) error
+	Verify(context.Context, string, string, string) (string, error)
+}
+
 // AsyncRunner runs background work with the request's context values but not
 // its cancellation. Go returns false when the work was dropped.
 type AsyncRunner interface {

@@ -72,3 +72,11 @@ type EventEmitter interface {
 type PermissionCache interface {
 	DeleteUser(ctx context.Context, userIDs ...string)
 }
+
+type EmailVerificationSender interface {
+	SendVerifyEmail(context.Context, string) error
+}
+
+type emailVerificationRepository interface {
+	MarkEmailVerified(context.Context, string) error
+}

@@ -26,6 +26,8 @@ func Register(r gin.IRouter, d module.Deps) error {
 		user.POST("/refresh-token", d.AuthLimit, h.RefreshToken)
 		user.POST("/forgot-password", d.AuthLimit, h.ForgotPassword)
 		user.POST("/reset-password", d.AuthLimit, h.ResetPassword)
+		user.POST("/verify-email/send", d.AuthLimit, h.SendEmailVerification)
+		user.POST("/verify-email", d.AuthLimit, h.VerifyEmail)
 
 		userPriv := user.Group("").Use(d.Auth)
 		{

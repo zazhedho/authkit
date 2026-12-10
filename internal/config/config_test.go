@@ -46,6 +46,7 @@ func validConfig() Config {
 
 // legacyEnvNames lists every variable FromEnv reads.
 var legacyEnvNames = []string{
+	"VERIFICATION_METHOD", "VERIFICATION_URL", "REQUIRE_VERIFIED_EMAIL", "CONFIG_EMAIL_VERIFICATION",
 	"APP_NAME",
 	"APP_ENV",
 	"JWT_KEY",
@@ -185,6 +186,7 @@ func TestWithDefaultsMatchesLegacyEnvDefaults(t *testing.T) {
 		PublicRegistration: "auth.public_registration_enabled",
 		RegisterOTP:        "auth.register_otp_enabled",
 		PasswordResetEmail: "auth.password_reset_email_enabled",
+		EmailVerification:  "auth.email_verification_enabled",
 	}
 	if cfg.Flags != wantFlags {
 		t.Fatalf("unexpected flags %+v", cfg.Flags)
@@ -281,7 +283,7 @@ func TestFromEnvReadsLegacyNames(t *testing.T) {
 	if cfg.Reset != wantReset {
 		t.Fatalf("unexpected reset config %+v", cfg.Reset)
 	}
-	if cfg.Flags != (FlagKeys{PublicRegistration: "custom.registration", RegisterOTP: "custom.otp", PasswordResetEmail: "custom.reset_email"}) {
+	if cfg.Flags != (FlagKeys{PublicRegistration: "custom.registration", RegisterOTP: "custom.otp", PasswordResetEmail: "custom.reset_email", EmailVerification: "auth.email_verification_enabled"}) {
 		t.Fatalf("unexpected flags %+v", cfg.Flags)
 	}
 }

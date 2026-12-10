@@ -182,6 +182,18 @@ Send the access token as `Authorization: Bearer <token>`. Token responses carry 
 - **Sessions** (Redis only). `GET /user/sessions` lists the caller's sessions, `DELETE /user/session/:session_id` revokes one, `POST /user/sessions/revoke-others` revokes all but the current one.
 - **Admin-created users.** `POST /user` (`users:create`) takes a `role`; assigning one needs `users:assign_role`.
 
+### Email verification
+
+Enable the boolean app-config key `auth.email_verification_enabled` (missing or inactive defaults to false). Override its name with `Config.Flags.EmailVerification` or `CONFIG_EMAIL_VERIFICATION`. Verification needs Redis and a compatible mailer. Both routes use the per-IP `AuthRate` limiter when Redis is configured and return 503 when the feature or service is unavailable.
+
+`POST /user/verify-email/send` accepts `{"email":"user@example.com"}` and returns the same response for registered and unknown addresses. `POST /user/verify-email` accepts `email` and `code` for code verification, or `token` for link verification. A valid credential marks the email verified and can be used once. Invalid credentials return a generic error.
+
+Choose `Verification.Method` with `VERIFICATION_METHOD`: `code` (default) uses `OTP.Secret`, `OTP.TTL`, `OTP.Cooldown`, `OTP.RateLimit`, `OTP.RateWindow` and `OTP.MaxAttempts`. `link` uses the corresponding `Reset.Secret`, `Reset.TTL`, `Reset.Cooldown`, `Reset.RateLimit` and `Reset.RateWindow` settings. Link mode requires `Verification.URL` (`VERIFICATION_URL`); `{token}` is replaced, or a `token` query parameter is appended. Secrets must contain at least 32 characters. The built-in Brevo mailer supports both methods. A custom OTP mailer must also implement `SendVerifyEmail(context.Context, string, string, string, time.Duration) error` for code mode; a custom reset mailer must implement `SendVerifyEmailLink(context.Context, string, string, string, string, time.Duration) error` for link mode.
+
+Set `Verification.RequireVerifiedEmail` or `REQUIRE_VERIFIED_EMAIL=true` to require verification for local password login while the app-config flag is enabled. Correct credentials for an unverified email return 403 with `email_not_verified`; wrong credentials keep the generic failure. This applies to email and enabled phone login. Google login marks the current email verified only when it matches the provider-verified email. Changing an email clears its verified timestamp, revokes existing tokens and ends sessions; when verification is enabled, a verification message is sent to the new address.
+
+**Security notes:** When registration OTP is disabled, an address is not proven at sign-up. Enable registration OTP to prevent pre-registration squatting. The per-address attempt cap lets a third party exhaust the attempts for a pending code. The link method provides a recovery path. The cap expires after the configured code lifetime, measured from the first attempt.
+
 ### Protecting routes
 
 ```go
@@ -285,7 +297,7 @@ Actions are `ActionCreate`, `ActionUpdate`, `ActionDelete`, `ActionAssign`, `Act
 | `auth.register_otp_enabled` | `false` | Require an e-mailed OTP to register |
 | `auth.password_reset_email_enabled` | `false` | Password reset by e-mail |
 
-The key names are configurable through `Config.Flags` (`PublicRegistration`, `RegisterOTP`, `PasswordResetEmail`). A row with `is_active = false`, or a missing row, falls back to the code default shown by the seeded value. Read your own settings from `kit.AppConfig()`:
+The key names are configurable through `Config.Flags` (`PublicRegistration`, `RegisterOTP`, `PasswordResetEmail`, `EmailVerification`). A row with `is_active = false`, or a missing row, falls back to its code default. Read your own settings from `kit.AppConfig()`:
 
 ```go
 package main
@@ -429,6 +441,8 @@ go run github.com/zazhedho/authkit/cmd/module-seed \
 | `POST /user/refresh-token` | public, `AuthRate` |
 | `POST /user/forgot-password` | public, `AuthRate` |
 | `POST /user/reset-password` | public, `AuthRate` |
+| `POST /user/verify-email/send` | public, `AuthRate` |
+| `POST /user/verify-email` | public, `AuthRate` |
 | `POST /user/logout` | signed in |
 | `GET /user` | signed in |
 | `PUT /user` | signed in |
@@ -525,9 +539,13 @@ List endpoints take `page`, `limit`, `search`, `order_by`, `order_direction` and
 | `Reset.RateLimit` | `RESET_RATE_LIMIT` | 5 | no |
 | `Reset.RateWindow` | `RESET_RATE_WINDOW`, `RESET_RATE_WINDOW_SECONDS` | `Reset.TTL` | no |
 | `Reset.URLTemplate` | `RESET_URL_TEMPLATE`, else `RESET_URL` | empty | no |
+| `Verification.Method` | `VERIFICATION_METHOD` | `code` | no |
+| `Verification.URL` | `VERIFICATION_URL` | empty | required for link mode |
+| `Verification.RequireVerifiedEmail` | `REQUIRE_VERIFIED_EMAIL` | false | no |
 | `Flags.PublicRegistration` | `CONFIG_PUBLIC_REGISTRATION` | `auth.public_registration_enabled` | no |
 | `Flags.RegisterOTP` | `CONFIG_REGISTER_OTP` | `auth.register_otp_enabled` | no |
 | `Flags.PasswordResetEmail` | `CONFIG_PASSWORD_RESET_EMAIL` | `auth.password_reset_email_enabled` | no |
+| `Flags.EmailVerification` | `CONFIG_EMAIL_VERIFICATION` | `auth.email_verification_enabled` | no |
 
 Password policy boolean switches and `MaxRepeatedDigits` are pointers: nil uses the default, and a pointer to false or 0 disables the rule. Passwords also have a 72-byte bcrypt limit. The default breach checker sends only the first five SHA-1 hex characters to `api.pwnedpasswords.com`, with padding. Network errors are logged and allowed unless `BreachFailClosed` is set. Set `BreachCheck` to false for an air-gapped host, or supply a `PasswordChecker` implementation.
 

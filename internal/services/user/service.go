@@ -19,13 +19,14 @@ import (
 )
 
 type Service struct {
-	Events          EventEmitter
-	BeforeRegister  func(context.Context, string) error
-	UserRepo        Repository
-	BlacklistRepo   TokenRevocations
-	RoleRepo        RoleRepository
-	PermissionRepo  PermissionRepository
-	PermissionCache PermissionCache
+	Events            EventEmitter
+	BeforeRegister    func(context.Context, string) error
+	UserRepo          Repository
+	BlacklistRepo     TokenRevocations
+	RoleRepo          RoleRepository
+	PermissionRepo    PermissionRepository
+	PermissionCache   PermissionCache
+	EmailVerification EmailVerificationSender
 	// sessions, set through Options only, ends a user's sessions after their
 	// credentials change.
 	sessions SessionRevoker
@@ -48,6 +49,7 @@ type Service struct {
 type Options struct {
 	Events            EventEmitter
 	BeforeRegister    func(context.Context, string) error
+	EmailVerification EmailVerificationSender
 	Tokens            TokenIssuer
 	DefaultRole       string
 	GoogleClientIDs   []string
@@ -66,6 +68,7 @@ func NewService(userRepo Repository, blacklistRepo TokenRevocations, roleRepo Ro
 		Events:            opts.Events,
 		BeforeRegister:    opts.BeforeRegister,
 		UserRepo:          userRepo,
+		EmailVerification: opts.EmailVerification,
 		BlacklistRepo:     blacklistRepo,
 		RoleRepo:          roleRepo,
 		PermissionRepo:    permissionRepo,
@@ -252,6 +255,16 @@ func (s *Service) LoginUser(ctx context.Context, req dtouser.Login, metadata dto
 
 	if err = bcrypt.CompareHashAndPassword([]byte(data.Password), []byte(req.Password)); err != nil {
 		return "", domainuser.ErrInvalidCredentials
+	}
+
+	if metadata.RequireVerifiedEmail != nil && data.EmailVerifiedAt == nil {
+		required, err := metadata.RequireVerifiedEmail()
+		if err != nil {
+			return "", err
+		}
+		if required {
+			return "", domainuser.ErrEmailNotVerified
+		}
 	}
 
 	fields := map[string]any{
@@ -468,6 +481,7 @@ func (s *Service) Update(ctx context.Context, actor domainauth.Actor, id string,
 
 	fields := map[string]any{}
 	revoke := false
+	emailChanged := false
 	if req.Name != "" {
 		data.Name = serviceshared.TitleCase(serviceshared.CleanText(req.Name))
 		fields["name"] = data.Name
@@ -519,6 +533,7 @@ func (s *Service) Update(ctx context.Context, actor domainauth.Actor, id string,
 			data.Email, data.EmailVerifiedAt = email, nil
 			fields["email"], fields["email_verified_at"] = email, nil
 			revoke = true
+			emailChanged = true
 		}
 	}
 
@@ -543,6 +558,11 @@ func (s *Service) Update(ctx context.Context, actor domainauth.Actor, id string,
 		data.TokensValidAfter = &cutoff
 		if err := s.afterRevocation(ctx, id); err != nil {
 			return domainuser.Users{}, err
+		}
+		if emailChanged && s.EmailVerification != nil {
+			if err := s.EmailVerification.SendVerifyEmail(ctx, data.Email); err != nil {
+				logus.Log(logus.LevelError, "Email verification delivery failed")
+			}
 		}
 		return data, nil
 	}
@@ -773,4 +793,12 @@ func hideSuperAdmin(actor domainauth.Actor, target domainuser.Users) error {
 		return domainuser.ErrNotFound
 	}
 	return nil
+}
+
+func (s *Service) MarkEmailVerified(ctx context.Context, email string) error {
+	repo, ok := s.UserRepo.(emailVerificationRepository)
+	if !ok {
+		return fmt.Errorf("email verification repository not configured")
+	}
+	return repo.MarkEmailVerified(ctx, domainuser.SanitizeEmail(email))
 }

@@ -34,12 +34,14 @@ type FlagKeys struct {
 	PublicRegistration string
 	RegisterOTP        string
 	PasswordResetEmail string
+	EmailVerification  string
 }
 
 // Settings carries the values the handler needs at request time.
 type Settings struct {
 	AppEnv, EmailAppName  string
 	AccessTTL, RefreshTTL time.Duration
+	RequireVerifiedEmail  bool
 	// SessionMaxLifetime is the absolute cap on a session, counted from login
 	// and not extended by refresh; zero means no cap.
 	SessionMaxLifetime time.Duration
@@ -60,11 +62,12 @@ type Handler struct {
 	SessionSvc     SessionService
 	LoginLimiter   LoginLimiter
 	httpshared.AuditWriter
-	AppConfigService AppConfigService
-	OTPService       OTPService
-	ResetService     ResetService
-	Tokens           TokenIssuer
-	Settings         Settings
+	AppConfigService    AppConfigService
+	OTPService          OTPService
+	ResetService        ResetService
+	VerificationService VerificationService
+	Tokens              TokenIssuer
+	Settings            Settings
 	// IdentifierLimiter backs off failures per identifier across all clients.
 	IdentifierLimiter LoginLimiter
 	// Async runs the mail sends after the response; nil runs them inline.
@@ -79,12 +82,13 @@ type Options struct {
 	Async AsyncRunner
 	// IdentifierLimiter counts failures per identifier across all clients,
 	// with a backoff instead of a lockout; nil is off.
-	IdentifierLimiter LoginLimiter
-	AppConfigService  AppConfigService
-	OTPService        OTPService
-	ResetService      ResetService
-	Tokens            TokenIssuer
-	Settings          Settings
+	IdentifierLimiter   LoginLimiter
+	AppConfigService    AppConfigService
+	OTPService          OTPService
+	ResetService        ResetService
+	VerificationService VerificationService
+	Tokens              TokenIssuer
+	Settings            Settings
 }
 
 func New(
@@ -95,19 +99,20 @@ func New(
 	options Options,
 ) *Handler {
 	return &Handler{
-		Events:            options.Events,
-		BeforeRegister:    options.BeforeRegister,
-		Service:           s,
-		SessionSvc:        sessionSvc,
-		LoginLimiter:      limiter,
-		AuditWriter:       httpshared.NewAuditWriter(auditService, "UserHandler"),
-		AppConfigService:  options.AppConfigService,
-		OTPService:        options.OTPService,
-		ResetService:      options.ResetService,
-		Tokens:            options.Tokens,
-		Settings:          options.Settings,
-		Async:             options.Async,
-		IdentifierLimiter: options.IdentifierLimiter,
+		Events:              options.Events,
+		BeforeRegister:      options.BeforeRegister,
+		Service:             s,
+		SessionSvc:          sessionSvc,
+		LoginLimiter:        limiter,
+		AuditWriter:         httpshared.NewAuditWriter(auditService, "UserHandler"),
+		AppConfigService:    options.AppConfigService,
+		OTPService:          options.OTPService,
+		ResetService:        options.ResetService,
+		Tokens:              options.Tokens,
+		Settings:            options.Settings,
+		Async:               options.Async,
+		IdentifierLimiter:   options.IdentifierLimiter,
+		VerificationService: options.VerificationService,
 	}
 }
 
@@ -356,10 +361,31 @@ func (h *Handler) Login(ctx *gin.Context) {
 		return
 	}
 
+	configFailed := false
+	var requireVerified func() (bool, error)
+	if h.Settings.RequireVerifiedEmail {
+		requireVerified = func() (bool, error) {
+			enabled, ok := h.configEnabled(ctx, logID, logPrefix, h.Settings.Flags.EmailVerification, false)
+			if !ok {
+				configFailed = true
+				return false, errors.New("email verification configuration unavailable")
+			}
+			return enabled, nil
+		}
+	}
+
 	token, err := h.Service.LoginUser(reqCtx, req, dtouser.LoginMetadata{
-		IP:        ctx.ClientIP(),
-		UserAgent: ctx.Request.UserAgent(),
+		RequireVerifiedEmail: requireVerified,
+		IP:                   ctx.ClientIP(),
+		UserAgent:            ctx.Request.UserAgent(),
 	})
+	if configFailed {
+		return
+	}
+	if errors.Is(err, domainuser.ErrEmailNotVerified) {
+		ctx.JSON(http.StatusForbidden, gokit.Forbidden(logID, "email_not_verified"))
+		return
+	}
 	if err != nil {
 		h.emit(reqCtx, domainuser.LoginFailed, "")
 		h.handleLoginFailure(ctx, logID, logPrefix, normalizedIdentifier, loginIdentifier, err)

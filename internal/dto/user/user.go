@@ -32,9 +32,10 @@ type Login struct {
 }
 
 type LoginMetadata struct {
-	AuthTime  *time.Time
-	IP        string
-	UserAgent string
+	AuthTime             *time.Time
+	IP                   string
+	UserAgent            string
+	RequireVerifiedEmail func() (bool, error)
 }
 
 type GoogleLogin struct {
