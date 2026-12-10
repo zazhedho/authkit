@@ -25,7 +25,10 @@ func NewService(sessionRepo Repository, refreshTTL time.Duration) *Service {
 	}
 }
 
-func (s *Service) CreateSession(ctx context.Context, user *domainuser.Users, accessToken, refreshToken string, requestMeta domainsession.RequestMeta) (*domainsession.Session, error) {
+func (s *Service) CreateSession(ctx context.Context, user *domainuser.Users, accessToken, refreshToken string, requestMeta domainsession.RequestMeta, aal int) (*domainsession.Session, error) {
+	if aal != 1 && aal != 2 {
+		return nil, fmt.Errorf("invalid session assurance level")
+	}
 	sessionID := uuid.New().String()
 
 	expiresAt := time.Now().Add(s.RefreshTTL)
@@ -37,7 +40,7 @@ func (s *Service) CreateSession(ctx context.Context, user *domainuser.Users, acc
 	}
 
 	session := &domainsession.Session{
-		AAL:          1,
+		AAL:          aal,
 		SessionID:    sessionID,
 		UserID:       user.ID,
 		Username:     user.Name,

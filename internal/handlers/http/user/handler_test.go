@@ -248,7 +248,7 @@ type sessionServiceUserHandlerTestDouble struct {
 	rotatedExpiry   time.Time
 }
 
-func (m *sessionServiceUserHandlerTestDouble) CreateSession(ctx context.Context, user *domainuser.Users, accessToken, refreshToken string, requestMeta domainsession.RequestMeta) (*domainsession.Session, error) {
+func (m *sessionServiceUserHandlerTestDouble) CreateSession(ctx context.Context, user *domainuser.Users, accessToken, refreshToken string, requestMeta domainsession.RequestMeta, aal int) (*domainsession.Session, error) {
 	if m.createErr != nil {
 		return nil, m.createErr
 	}

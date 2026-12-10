@@ -50,7 +50,7 @@ type LoginLimiter interface {
 // SessionService is the Redis-backed session store; the handler treats a nil
 // value as "sessions are off".
 type SessionService interface {
-	CreateSession(ctx context.Context, user *domainuser.Users, accessToken, refreshToken string, requestMeta domainsession.RequestMeta) (*domainsession.Session, error)
+	CreateSession(ctx context.Context, user *domainuser.Users, accessToken, refreshToken string, requestMeta domainsession.RequestMeta, aal int) (*domainsession.Session, error)
 	DestroySession(ctx context.Context, sessionID string) error
 	DestroySessionByToken(ctx context.Context, token string) error
 	DestroyAllUserSessions(ctx context.Context, userID string) error

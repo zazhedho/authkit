@@ -206,7 +206,7 @@ func (h *Handler) createLoginSession(ctx *gin.Context, reqCtx context.Context, u
 	session, err := h.SessionSvc.CreateSession(reqCtx, user, token, refreshToken, domainsession.RequestMeta{
 		IP:        ctx.ClientIP(),
 		UserAgent: ctx.GetHeader("User-Agent"),
-	})
+	}, 1)
 	if err != nil {
 		return err
 	}
