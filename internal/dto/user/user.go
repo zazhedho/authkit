@@ -32,8 +32,9 @@ type Login struct {
 }
 
 type LoginMetadata struct {
-	IP        string
-	UserAgent string
+	RequireVerifiedEmail func() (bool, error)
+	IP                   string
+	UserAgent            string
 }
 
 type GoogleLogin struct {

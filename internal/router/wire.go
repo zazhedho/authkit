@@ -82,7 +82,7 @@ func Wire(cfg config.Config) (*Core, error) {
 
 	auditCore := serviceaudit.NewService(repositoryaudit.NewRepository(db))
 	appConfigCore := serviceappconfig.NewService(repositoryappconfig.NewRepository(db))
-	appConfigCore.SetBoolKeys(cfg.Flags.PublicRegistration, cfg.Flags.RegisterOTP, cfg.Flags.PasswordResetEmail)
+	appConfigCore.SetBoolKeys(cfg.Flags.PublicRegistration, cfg.Flags.RegisterOTP, cfg.Flags.PasswordResetEmail, cfg.Flags.EmailVerification)
 	auditSvc := AuditList{auditCore}
 	appConfigSvc := AppConfigList{appConfigCore}
 
@@ -97,6 +97,7 @@ func Wire(cfg config.Config) (*Core, error) {
 		sessionHdlr       *httpsession.Handler
 		otpSvc            httpuser.OTPService   // nil interface until Redis and a Mailer exist
 		resetSvc          httpuser.ResetService // likewise
+		verificationSvc   httpuser.VerificationService
 	)
 	if cfg.Redis != nil {
 		loginLimiter = ratelimit.NewRedisLoginLimiter(cfg.Redis, cfg.Login.Limit, cfg.Login.Window, cfg.Login.BlockDuration)
@@ -106,10 +107,18 @@ func Wire(cfg config.Config) (*Core, error) {
 		sessionSvc, sessionRevoker, sessionIndex = sessions, sessions, sessionRepo
 		sessionHdlr = httpsession.New(sessions, auditSvc)
 		if m := config.OTPSender(cfg); m != nil {
-			otpSvc = serviceotp.NewService(repositoryotp.NewRepository(cfg.Redis), m, serviceotp.Config(cfg.OTP))
+			service := serviceotp.NewService(repositoryotp.NewRepository(cfg.Redis), m, serviceotp.Config(cfg.OTP))
+			otpSvc = service
+			if _, ok := m.(serviceotp.VerificationMailer); ok && cfg.Verification.Method == "code" {
+				verificationSvc = verificationService{code: service}
+			}
 		}
 		if m := config.ResetSender(cfg); m != nil {
-			resetSvc = servicereset.NewService(repositoryreset.NewRepository(cfg.Redis), m, servicereset.Config(cfg.Reset))
+			service := servicereset.NewService(repositoryreset.NewRepository(cfg.Redis), m, servicereset.Config{TTL: cfg.Reset.TTL, Cooldown: cfg.Reset.Cooldown, RateWindow: cfg.Reset.RateWindow, RateLimit: cfg.Reset.RateLimit, Secret: cfg.Reset.Secret, URLTemplate: cfg.Reset.URLTemplate, VerifyURLTemplate: cfg.Verification.URL})
+			resetSvc = service
+			if _, ok := m.(servicereset.VerificationMailer); ok && cfg.Verification.Method == "link" {
+				verificationSvc = verificationService{link: service}
+			}
 		}
 	}
 
@@ -155,22 +164,24 @@ func Wire(cfg config.Config) (*Core, error) {
 			RegisterLimit: registerRateLimit(cfg),
 			AuthLimit:     authRateLimit(cfg),
 			User: httpuser.New(userSvc, sessionSvc, loginLimiter, auditSvc, httpuser.Options{
-				AppConfigService:  appConfigSvc,
-				OTPService:        otpSvc,
-				ResetService:      resetSvc,
-				Tokens:            tokens,
-				Async:             runner,
-				IdentifierLimiter: identifierLimiter,
+				AppConfigService:    appConfigSvc,
+				OTPService:          otpSvc,
+				ResetService:        resetSvc,
+				VerificationService: verificationSvc,
+				Tokens:              tokens,
+				Async:               runner,
+				IdentifierLimiter:   identifierLimiter,
 				Settings: httpuser.Settings{
-					AppEnv:             cfg.AppEnv,
-					EmailAppName:       cfg.EmailAppName,
-					AccessTTL:          cfg.AccessTokenTTL,
-					RefreshTTL:         cfg.RefreshTokenTTL,
-					SessionMaxLifetime: cfg.SessionMaxLifetime,
-					FailClosedLimiters: cfg.FailClosedLimiters,
-					OTPCooldown:        cfg.OTP.Cooldown,
-					ResetCooldown:      cfg.Reset.Cooldown,
-					Flags:              httpuser.FlagKeys(cfg.Flags),
+					RequireVerifiedEmail: cfg.Verification.RequireVerifiedEmail,
+					AppEnv:               cfg.AppEnv,
+					EmailAppName:         cfg.EmailAppName,
+					AccessTTL:            cfg.AccessTokenTTL,
+					RefreshTTL:           cfg.RefreshTokenTTL,
+					SessionMaxLifetime:   cfg.SessionMaxLifetime,
+					FailClosedLimiters:   cfg.FailClosedLimiters,
+					OTPCooldown:          cfg.OTP.Cooldown,
+					ResetCooldown:        cfg.Reset.Cooldown,
+					Flags:                httpuser.FlagKeys(cfg.Flags),
 				},
 			}),
 			Role:       httprole.New(servicerole.NewService(roleRepo, permissionRepo, menuRepo, invalidator), auditSvc),

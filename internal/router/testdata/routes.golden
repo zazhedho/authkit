@@ -34,6 +34,8 @@ POST /api/user/register -> limit > user.(*Handler).Register-fm
 POST /api/user/register/otp/send -> limit > user.(*Handler).SendRegisterOTP-fm
 POST /api/user/reset-password -> limit > user.(*Handler).ResetPassword-fm
 POST /api/user/stop-impersonation -> auth > user.(*Handler).StopImpersonation-fm
+POST /api/user/verify-email -> limit > user.(*Handler).VerifyEmail-fm
+POST /api/user/verify-email/send -> limit > user.(*Handler).SendEmailVerification-fm
 PUT /api/config/:id -> auth > can > appconfig.(*Handler).Update-fm
 PUT /api/menu/:id -> auth > can > menu.(*Handler).Update-fm
 PUT /api/permission/:id -> auth > can > permission.(*Handler).Update-fm
@@ -81,6 +83,8 @@ POST /api/user/register/otp/send -> limit > user.(*Handler).SendRegisterOTP-fm
 POST /api/user/reset-password -> limit > user.(*Handler).ResetPassword-fm
 POST /api/user/sessions/revoke-others -> auth > session.(*Handler).RevokeAllOtherSessions-fm
 POST /api/user/stop-impersonation -> auth > user.(*Handler).StopImpersonation-fm
+POST /api/user/verify-email -> limit > user.(*Handler).VerifyEmail-fm
+POST /api/user/verify-email/send -> limit > user.(*Handler).SendEmailVerification-fm
 PUT /api/config/:id -> auth > can > appconfig.(*Handler).Update-fm
 PUT /api/menu/:id -> auth > can > menu.(*Handler).Update-fm
 PUT /api/permission/:id -> auth > can > permission.(*Handler).Update-fm

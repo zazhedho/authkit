@@ -10,3 +10,8 @@ import (
 type Sender interface {
 	SendOTP(ctx context.Context, to, code, appName string, ttl time.Duration) error
 }
+
+type VerificationSender interface {
+	SendVerifyEmail(ctx context.Context, to, code, appName string, ttl time.Duration) error
+	SendVerifyEmailLink(ctx context.Context, to, token, appName, verifyURL string, ttl time.Duration) error
+}

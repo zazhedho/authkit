@@ -35,6 +35,18 @@ func (r *Repository) GetOTP(ctx context.Context, email string) (string, error) {
 	return value, repositoryshared.Redis(err, domainotp.ErrNotFound)
 }
 
+var consumeOTPScript = redis.NewScript(`
+if redis.call('GET', KEYS[1]) == ARGV[1] then
+  return redis.call('DEL', KEYS[1])
+end
+return 0
+`)
+
+func (r *Repository) ConsumeOTP(ctx context.Context, email, hashed string) (bool, error) {
+	n, err := consumeOTPScript.Run(ctx, r.Redis, []string{otpRegisterKeyPrefix + email}, hashed).Int()
+	return n == 1, err
+}
+
 func (r *Repository) DeleteOTP(ctx context.Context, email string) error {
 	return r.Redis.Del(ctx, fmt.Sprintf("%s%s", otpRegisterKeyPrefix, email)).Err()
 }

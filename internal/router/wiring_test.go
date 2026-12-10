@@ -719,12 +719,12 @@ func TestMountServesPublicAndProtectedRoutes(t *testing.T) {
 	if code := do(engine, http.MethodGet, "/api/users", "").Code; code != http.StatusUnauthorized {
 		t.Fatalf("protected route: got %d, want 401", code)
 	}
-	if got := len(registeredRoutes(engine)); got != 42 {
-		t.Fatalf("%d routes without Redis, want 42", got)
+	if got := len(registeredRoutes(engine)); got != 44 {
+		t.Fatalf("%d routes without Redis, want 44", got)
 	}
 	_, client := newMiniRedis(t)
 	withRedis, _ := newCore(t, func(c *config.Config) { c.Redis = client })
-	if got := len(registeredRoutes(mountedEngine(t, withRedis))); got != 45 {
-		t.Fatalf("%d routes with Redis, want 45", got)
+	if got := len(registeredRoutes(mountedEngine(t, withRedis))); got != 47 {
+		t.Fatalf("%d routes with Redis, want 47", got)
 	}
 }

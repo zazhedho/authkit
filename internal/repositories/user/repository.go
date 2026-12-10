@@ -240,3 +240,7 @@ func (r *Repository) GetAuthState(ctx context.Context, id string) (domainuser.Au
 	}
 	return domainuser.AuthState{Role: row.Role, TokensValidAfter: row.TokensValidAfter}, nil
 }
+
+func (r *Repository) MarkEmailVerified(ctx context.Context, email string) error {
+	return translateErr(r.DB.WithContext(ctx).Model(&domainuser.Users{}).Where("email = ? AND email_verified_at IS NULL", email).Update("email_verified_at", time.Now()).Error)
+}

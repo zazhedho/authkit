@@ -51,6 +51,12 @@ type PasswordResetConfig struct {
 	URLTemplate string
 }
 
+type VerificationConfig struct {
+	Method               string
+	URL                  string
+	RequireVerifiedEmail bool
+}
+
 // LoginLimit configures login attempt limiting.
 type LoginLimit struct {
 	Limit         int
@@ -69,6 +75,7 @@ type FlagKeys struct {
 	PublicRegistration string
 	RegisterOTP        string
 	PasswordResetEmail string
+	EmailVerification  string
 }
 
 // Config is the explicit configuration. DB, AppName and JWTKey are required;
@@ -110,10 +117,11 @@ type Config struct {
 	// AuthRate is the per-IP limit on the unauthenticated auth routes that have
 	// no limiter of their own: google login, refresh, forgot and reset password,
 	// and the authenticated change-password. Default 30 per minute.
-	AuthRate RateLimit
-	OTP      OTPConfig
-	Reset    PasswordResetConfig
-	Flags    FlagKeys
+	AuthRate     RateLimit
+	OTP          OTPConfig
+	Reset        PasswordResetConfig
+	Verification VerificationConfig
+	Flags        FlagKeys
 }
 
 // String reports whether each secret is set but never prints one, so logging a

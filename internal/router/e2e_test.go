@@ -107,6 +107,10 @@ func (m *memUsers) write(id string, f map[string]any, revoke bool) (time.Time, e
 	if v, ok := f["password"].(string); ok {
 		u.Password = v
 	}
+	if v, ok := f["email"].(string); ok {
+		u.Email = v
+		u.EmailVerifiedAt = nil
+	}
 	var cutoff time.Time
 	if revoke {
 		cutoff = m.clock()
@@ -241,6 +245,7 @@ func newE2E(t *testing.T, withRedis bool) *e2e {
 	})
 	auth.POST("/logout", handler.Logout)
 	auth.POST("/password", handler.ChangePassword)
+	auth.PUT("/profile", handler.Update)
 	auth.POST("/impersonate/:id", handler.ImpersonateUser)
 	auth.POST("/stop", handler.StopImpersonation)
 	_ = httpshared.CtxKeyAuthData
@@ -342,6 +347,30 @@ func TestRefreshWithoutSessionsClaimsEachTokenOnce(t *testing.T) {
 	}
 	if got := h.refresh(first.Refresh); got != http.StatusUnauthorized {
 		t.Fatalf("replay: %d, want 401", got)
+	}
+}
+
+func TestEmailChangeRevokesExistingRefresh(t *testing.T) {
+	for name, withRedis := range map[string]bool{"redis": true, "no redis": false} {
+		t.Run(name, func(t *testing.T) {
+			h := newE2E(t, withRedis)
+			u := h.users.byID[h.targetID]
+			u.EmailVerifiedAt = new(time.Now())
+			h.users.byID[h.targetID] = u
+			h.users.clock = func() time.Time { return time.Now().Add(time.Second) }
+			first := h.login(t, "target@x.io")
+			code, body := h.call(http.MethodPut, "/profile", first.Access, `{"email":"new@x.io","current_password":"Passw0rd!x"}`)
+			if code != http.StatusOK {
+				t.Fatalf("update: %d %v", code, body)
+			}
+			u, _ = h.users.get(h.targetID)
+			if u.Email != "new@x.io" || u.EmailVerifiedAt != nil {
+				t.Fatal("email change did not clear verification")
+			}
+			if got := h.refresh(first.Refresh); got != http.StatusUnauthorized {
+				t.Fatalf("refresh: %d", got)
+			}
+		})
 	}
 }
 

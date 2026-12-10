@@ -69,6 +69,8 @@ func WithDefaults(c Config) Config {
 	defaultText(&c.Flags.PublicRegistration, defaultFlagPublicRegistration)
 	defaultText(&c.Flags.RegisterOTP, defaultFlagRegisterOTP)
 	defaultText(&c.Flags.PasswordResetEmail, defaultFlagPasswordResetEmail)
+	defaultText(&c.Flags.EmailVerification, "auth.email_verification_enabled")
+	defaultText(&c.Verification.Method, "code")
 	return c
 }
 

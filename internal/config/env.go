@@ -77,10 +77,14 @@ func fromEnv(env *envReader) Config {
 	cfg.Reset.RateLimit = env.integer("RESET_RATE_LIMIT")
 	cfg.Reset.RateWindow = env.duration("RESET_RATE_WINDOW", env.seconds("RESET_RATE_WINDOW_SECONDS"))
 	cfg.Reset.URLTemplate = resetURL
+	cfg.Verification.Method = env.str("VERIFICATION_METHOD")
+	cfg.Verification.URL = env.str("VERIFICATION_URL")
+	cfg.Verification.RequireVerifiedEmail = env.boolean("REQUIRE_VERIFIED_EMAIL")
 
 	cfg.Flags.PublicRegistration = env.str("CONFIG_PUBLIC_REGISTRATION")
 	cfg.Flags.RegisterOTP = env.str("CONFIG_REGISTER_OTP")
 	cfg.Flags.PasswordResetEmail = env.str("CONFIG_PASSWORD_RESET_EMAIL")
+	cfg.Flags.EmailVerification = env.str("CONFIG_EMAIL_VERIFICATION")
 
 	return WithDefaults(cfg)
 }

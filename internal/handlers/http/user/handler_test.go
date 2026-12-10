@@ -64,6 +64,15 @@ func (s *userServiceTestDouble) LoginUser(ctx context.Context, req dtouser.Login
 	if s.err != nil {
 		return "", s.err
 	}
+	if metadata.RequireVerifiedEmail != nil && s.user.EmailVerifiedAt == nil {
+		required, err := metadata.RequireVerifiedEmail()
+		if err != nil {
+			return "", err
+		}
+		if required {
+			return "", domainuser.ErrEmailNotVerified
+		}
+	}
 	return "access-token", nil
 }
 func (s *userServiceTestDouble) ValidatePassword(password string) error {

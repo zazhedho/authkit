@@ -98,6 +98,10 @@ func (m *resetSenderTestDouble) SendPasswordReset(ctx context.Context, to, token
 	return m.err
 }
 
+func (m *resetSenderTestDouble) SendVerifyEmailLink(ctx context.Context, to, token, appName, url string, ttl time.Duration) error {
+	return m.SendPasswordReset(ctx, to, token, appName, url, ttl)
+}
+
 func resetTestConfig() Config {
 	return Config{
 		TTL:         15 * time.Minute,

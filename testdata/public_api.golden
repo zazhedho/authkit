@@ -138,6 +138,7 @@ type Config alias struct
 	field AuthRate RateLimit
 	field OTP OTPConfig
 	field Reset PasswordResetConfig
+	field Verification VerificationConfig
 	field Flags FlagKeys
 	method (T) GoString() string
 	method (T) String() string
@@ -148,6 +149,7 @@ type FlagKeys alias struct
 	field PublicRegistration string
 	field RegisterOTP string
 	field PasswordResetEmail string
+	field EmailVerification string
 type Kit struct
 	method (*T) AppConfig() AppConfigService
 	method (*T) Audit() AuditService
@@ -229,6 +231,10 @@ type UpdateAppConfig alias struct
 	tag Value json:"value" binding:"required"
 	field IsActive *bool
 	tag IsActive json:"is_active" binding:"omitempty"
+type VerificationConfig alias struct
+	field Method string
+	field URL string
+	field RequireVerifiedEmail bool
 func WithScope(ctx context.Context, scope Scope) context.Context
 reachable type AuditActor struct
 	field UserID *string

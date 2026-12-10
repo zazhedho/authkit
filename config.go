@@ -15,6 +15,8 @@ type OTPConfig = config.OTPConfig
 
 type PasswordResetConfig = config.PasswordResetConfig
 
+type VerificationConfig = config.VerificationConfig
+
 type LoginLimit = config.LoginLimit
 
 type RateLimit = config.RateLimit
