@@ -1,8 +1,12 @@
 package router
 
 import (
+	"encoding/base64"
+	"errors"
 	"fmt"
 	"time"
+
+	"gorm.io/gorm"
 
 	"github.com/zazhedho/authkit/internal/config"
 	httpappconfig "github.com/zazhedho/authkit/internal/handlers/http/appconfig"
@@ -15,11 +19,13 @@ import (
 	httpuser "github.com/zazhedho/authkit/internal/handlers/http/user"
 	"github.com/zazhedho/authkit/internal/infrastructure/async"
 	cachepermission "github.com/zazhedho/authkit/internal/infrastructure/cache/permission"
+	inframfa "github.com/zazhedho/authkit/internal/infrastructure/mfa"
 	"github.com/zazhedho/authkit/internal/infrastructure/ratelimit"
 	"github.com/zazhedho/authkit/internal/infrastructure/token"
 	repositoryappconfig "github.com/zazhedho/authkit/internal/repositories/appconfig"
 	repositoryaudit "github.com/zazhedho/authkit/internal/repositories/audit"
 	repositoryauth "github.com/zazhedho/authkit/internal/repositories/auth"
+	repositorycredential "github.com/zazhedho/authkit/internal/repositories/credential"
 	repositorymenu "github.com/zazhedho/authkit/internal/repositories/menu"
 	repositoryotp "github.com/zazhedho/authkit/internal/repositories/otp"
 	repositorypermission "github.com/zazhedho/authkit/internal/repositories/permission"
@@ -31,6 +37,7 @@ import (
 	serviceappconfig "github.com/zazhedho/authkit/internal/services/appconfig"
 	serviceaudit "github.com/zazhedho/authkit/internal/services/audit"
 	servicemenu "github.com/zazhedho/authkit/internal/services/menu"
+	servicemfa "github.com/zazhedho/authkit/internal/services/mfa"
 	serviceotp "github.com/zazhedho/authkit/internal/services/otp"
 	servicepermission "github.com/zazhedho/authkit/internal/services/permission"
 	servicereset "github.com/zazhedho/authkit/internal/services/reset"
@@ -48,6 +55,7 @@ const (
 // Core is the assembled kit: the Deps the modules mount from, plus the pieces
 // the root facade exposes directly.
 type Core struct {
+	MFA        *servicemfa.Service
 	Deps       module.Deps
 	Tokens     *token.Tokens
 	Middleware *middleware.Middleware
@@ -72,6 +80,25 @@ func Wire(cfg config.Config) (*Core, error) {
 		return nil, fmt.Errorf("authkit: tokens: %w", err)
 	}
 
+	var mfaService *servicemfa.Service
+	if cfg.MFA.Enabled {
+		keys := make(map[string][]byte, len(cfg.MFA.Keys))
+		for id, encoded := range cfg.MFA.Keys {
+			key, decodeErr := base64.StdEncoding.DecodeString(encoded)
+			if decodeErr != nil {
+				return nil, errors.New("authkit: invalid MFA key")
+			}
+			keys[id] = key
+		}
+		ring, ringErr := inframfa.NewKeyRing(keys, cfg.MFA.CurrentKeyID)
+		if ringErr != nil {
+			return nil, errors.New("authkit: invalid MFA key ring")
+		}
+		mfaService, err = servicemfa.NewService(servicemfa.Dependencies{Repository: repositorycredential.NewRepository(cfg.DB), KeyRing: ring, TOTP: mfaCrypto{}, BackupCodes: mfaCrypto{}, Issuer: cfg.MFA.Issuer, Clock: time.Now, Notifier: mfaNotifier{}, NotFound: gorm.ErrRecordNotFound})
+		if err != nil {
+			return nil, fmt.Errorf("authkit: MFA service: %w", err)
+		}
+	}
 	db := cfg.DB
 	blacklistRepo := repositoryauth.NewRepository(db)
 	userRepo := repositoryuser.NewRepository(db)
@@ -163,6 +190,7 @@ func Wire(cfg config.Config) (*Core, error) {
 		return nil, fmt.Errorf("authkit: middleware: %w", err)
 	}
 	return &Core{
+		MFA:        mfaService,
 		Tokens:     tokens,
 		Middleware: authMiddleware,
 		Users:      userSvc,

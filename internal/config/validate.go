@@ -1,6 +1,7 @@
 package config
 
 import (
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"strings"
@@ -52,6 +53,31 @@ func (c Config) Validate() error {
 	}
 	if secret := strings.TrimSpace(c.Reset.Secret); secret != "" && len(secret) < minSecretLength {
 		return fmt.Errorf("authkit: Reset.Secret must be at least %d characters", minSecretLength)
+	}
+	if c.MFA.Enabled {
+		if strings.TrimSpace(c.MFA.Issuer) == "" {
+			return errors.New("authkit: MFA.Issuer is required")
+		}
+		if c.Redis == nil {
+			return errors.New("authkit: MFA requires Redis")
+		}
+		if OTPSender(c) == nil && ResetSender(c) == nil {
+			return errors.New("authkit: MFA requires a mailer")
+		}
+		if len(c.MFA.Keys) == 0 {
+			return errors.New("authkit: MFA.Keys is required")
+		}
+		if _, ok := c.MFA.Keys[c.MFA.CurrentKeyID]; !ok || c.MFA.CurrentKeyID == "" {
+			return errors.New("authkit: MFA.CurrentKeyID must select a key")
+		}
+		seen := make(map[string]bool, len(c.MFA.Keys))
+		for id, encoded := range c.MFA.Keys {
+			key, err := base64.StdEncoding.DecodeString(encoded)
+			if id == "" || strings.Contains(id, ":") || err != nil || len(key) != 32 || seen[string(key)] {
+				return errors.New("authkit: MFA.Keys contains an invalid or duplicate key")
+			}
+			seen[string(key)] = true
+		}
 	}
 	return nil
 }

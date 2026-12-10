@@ -483,6 +483,14 @@ go run github.com/zazhedho/authkit/cmd/module-seed \
 
 List endpoints take `page`, `limit`, `search`, `order_by`, `order_direction` and `filters[<key>]`.
 
+## MFA configuration
+
+MFA is disabled by default. Set `MFA.Enabled` (or `MFA_ENABLED=true`) to assemble the MFA service. Redis and a mailer must be configured, along with valid OTP/reset secrets required by the chosen mailer.
+
+Set `MFA.Issuer` (`MFA_ISSUER`) to the authenticator issuer; it defaults to `AppName`. Set `MFA.Keys` to a map of key IDs to standard base64-encoded 32-byte keys, and `MFA.CurrentKeyID` to the active ID. For environment configuration, use `MFA_KEYS=id:base64key,id2:base64key` and `MFA_CURRENT_KEY_ID=id`. Keys must be distinct; retain old keys while stored secrets still need them. Store keys in a secret manager and never log them.
+
+This configuration assembles the service only. MFA login, routes, and notification emails are not yet enabled.
+
 ## Configuration
 
 `authkit.Config` is explicit. `authkit.ConfigFromEnv() (Config, error)` fills it from the environment and is the only code in the module that reads it. `DB`, `Redis` and the mailers are never read from the environment. A typed nil `Redis` or mailer counts as unset.

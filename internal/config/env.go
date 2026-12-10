@@ -77,6 +77,10 @@ func fromEnv(env *envReader) Config {
 	cfg.Reset.RateLimit = env.integer("RESET_RATE_LIMIT")
 	cfg.Reset.RateWindow = env.duration("RESET_RATE_WINDOW", env.seconds("RESET_RATE_WINDOW_SECONDS"))
 	cfg.Reset.URLTemplate = resetURL
+	cfg.MFA.Enabled = env.boolean("MFA_ENABLED")
+	cfg.MFA.Issuer = env.str("MFA_ISSUER")
+	cfg.MFA.Keys = env.mfaKeys()
+	cfg.MFA.CurrentKeyID = env.str("MFA_CURRENT_KEY_ID")
 	cfg.Verification.Method = env.str("VERIFICATION_METHOD")
 	cfg.Verification.URL = env.str("VERIFICATION_URL")
 	cfg.Verification.RequireVerifiedEmail = env.boolean("REQUIRE_VERIFIED_EMAIL")
@@ -190,4 +194,26 @@ func (e *envReader) optionalBool(key string) *bool {
 	}
 	b := e.boolean(key)
 	return &b
+}
+
+func (e *envReader) mfaKeys() map[string]string {
+	raw := e.str("MFA_KEYS")
+	if raw == "" {
+		return nil
+	}
+	keys := make(map[string]string)
+	for item := range strings.SplitSeq(raw, ",") {
+		id, key, ok := strings.Cut(strings.TrimSpace(item), ":")
+		id, key = strings.TrimSpace(id), strings.TrimSpace(key)
+		if !ok || id == "" || key == "" {
+			e.errs = append(e.errs, errors.New("MFA_KEYS must contain id:base64key pairs"))
+			continue
+		}
+		if _, exists := keys[id]; exists {
+			e.errs = append(e.errs, errors.New("MFA_KEYS contains a duplicate key ID"))
+			continue
+		}
+		keys[id] = key
+	}
+	return keys
 }
