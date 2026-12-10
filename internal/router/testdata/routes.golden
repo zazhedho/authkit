@@ -76,6 +76,7 @@ POST /api/user/:id/impersonate -> auth > can > user.(*Handler).ImpersonateUser-f
 POST /api/user/forgot-password -> limit > user.(*Handler).ForgotPassword-fm
 POST /api/user/google/login -> limit > user.(*Handler).GoogleLogin-fm
 POST /api/user/login -> limit > user.(*Handler).Login-fm
+POST /api/user/login/mfa -> limit > user.(*Handler).LoginMFA-fm
 POST /api/user/logout -> auth > user.(*Handler).Logout-fm
 POST /api/user/refresh-token -> limit > user.(*Handler).RefreshToken-fm
 POST /api/user/register -> limit > user.(*Handler).Register-fm

@@ -10,6 +10,9 @@ import (
 	"time"
 
 	domainaudit "github.com/zazhedho/authkit/internal/domain/audit"
+	domainmfa "github.com/zazhedho/authkit/internal/domain/mfa"
+	domainsession "github.com/zazhedho/authkit/internal/domain/session"
+	domainuser "github.com/zazhedho/authkit/internal/domain/user"
 	dtouser "github.com/zazhedho/authkit/internal/dto/user"
 )
 
@@ -163,4 +166,208 @@ func TestGoogleLoginRequiresMFA(t *testing.T) {
 	if sessions.createdAccess != "" || sessions.createdRefresh != "" || len(events.kinds) != 0 || m.issued != 1 || tokens.generated != 0 || len(m.amr) != 0 || !m.authTime.Equal(issuedAt) || len(rec.Header().Values("Set-Cookie")) != 0 || len(audit.events) != 1 || audit.events[0].Message != "MFA required" {
 		t.Fatalf("session or login event created: %+v events=%v challenges=%d", sessions, events.kinds, m.issued)
 	}
+}
+
+func TestLoginMFAHandlerExists(t *testing.T) {
+	if !reflect.ValueOf(newUserHandlerForTest()).MethodByName("LoginMFA").IsValid() {
+		t.Fatal("MFA login handler missing")
+	}
+}
+
+type mfaCompletionDouble struct {
+	loginMFADouble
+	challenge                         domainmfa.Challenge
+	redeemErr, verifyErr, completeErr error
+	calls                             []string
+}
+
+func (m *mfaCompletionDouble) RedeemChallenge(_ context.Context, _ string) (domainmfa.Challenge, error) {
+	m.calls = append(m.calls, "redeem")
+	return m.challenge, m.redeemErr
+}
+func (m *mfaCompletionDouble) Verify(_ context.Context, _, _ string) error {
+	m.calls = append(m.calls, "verify")
+	return m.verifyErr
+}
+func (m *mfaCompletionDouble) VerifyBackup(_ context.Context, _, _ string) error {
+	m.calls = append(m.calls, "backup")
+	return m.verifyErr
+}
+func (m *mfaCompletionDouble) CompleteChallenge(_ context.Context, _ domainmfa.Challenge) error {
+	m.calls = append(m.calls, "complete")
+	return m.completeErr
+}
+
+type mfaSessionDouble struct {
+	sessionServiceUserHandlerTestDouble
+}
+
+func (s *mfaSessionDouble) CreateSession(ctx context.Context, u *domainuser.Users, access, refresh string, meta domainsession.RequestMeta, aal int) (*domainsession.Session, error) {
+	s.aal = aal
+	return s.sessionServiceUserHandlerTestDouble.CreateSession(ctx, u, access, refresh, meta, aal)
+}
+
+type mfaUserDouble struct {
+	*userServiceTestDouble
+	calls int
+	trace *[]string
+}
+
+func (s *mfaUserDouble) GetUserByID(ctx context.Context, id string) (domainuser.Users, error) {
+	s.calls++
+	if s.trace != nil {
+		*s.trace = append(*s.trace, "lookup")
+	}
+	return s.userServiceTestDouble.GetUserByID(ctx, id)
+}
+
+func TestLoginMFACompletion(t *testing.T) {
+	for _, tc := range []struct {
+		name, body                        string
+		redeemErr, verifyErr, completeErr error
+		status                            int
+		calls                             []string
+		method                            string
+	}{
+		{"invalid challenge", `{"mfa_token":"challenge","code":"123456"}`, errors.New("private"), nil, nil, 401, []string{"redeem"}, ""},
+		{"wrong code", `{"mfa_token":"challenge","code":"123456"}`, nil, domainmfa.ErrInvalidCode, nil, 401, []string{"redeem", "lookup", "verify"}, ""},
+		{"locked", `{"mfa_token":"challenge","code":"123456"}`, nil, &domainmfa.LockedError{RetryAfter: time.Now().Add(time.Minute)}, nil, 429, []string{"redeem", "lookup", "verify"}, ""},
+		{"operation failure", `{"mfa_token":"challenge","code":"123456"}`, nil, domainmfa.ErrOperation, nil, 401, []string{"redeem", "lookup", "verify"}, ""},
+		{"completion failure", `{"mfa_token":"challenge","code":"123456"}`, nil, nil, domainmfa.ErrOperation, 401, []string{"redeem", "lookup", "verify", "complete"}, ""},
+		{"both", `{"mfa_token":"challenge","code":"123456","backup_code":"backup"}`, nil, nil, nil, 400, nil, ""},
+		{"neither", `{"mfa_token":"challenge"}`, nil, nil, nil, 400, nil, ""},
+		{"totp", `{"mfa_token":"challenge","code":"123456"}`, nil, nil, nil, 200, []string{"redeem", "lookup", "verify", "complete"}, "otp"},
+		{"backup", `{"mfa_token":"challenge","backup_code":"backup"}`, nil, nil, nil, 200, []string{"redeem", "lookup", "backup", "complete"}, "backup_code"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newUserHandlerForTest()
+			m := &mfaCompletionDouble{challenge: domainmfa.Challenge{UserID: "user-1", AMR: []string{"pwd"}}, redeemErr: tc.redeemErr, verifyErr: tc.verifyErr, completeErr: tc.completeErr}
+			h.MFA = m
+			users := &mfaUserDouble{userServiceTestDouble: h.Service.(*userServiceTestDouble), trace: &m.calls}
+			h.Service = users
+			sessions := &mfaSessionDouble{}
+			h.SessionSvc = sessions
+			events := &recordedEvents{}
+			h.Events = events
+			tokens := &countedLoginTokens{TokenIssuer: h.Tokens}
+			h.Tokens = tokens
+			audit := &mfaAudit{}
+			h.AuditWriter.Service = audit
+			ctx, rec := newUserHandlerTestContext(t, http.MethodPost, "/login/mfa", tc.body, nil)
+			method := reflect.ValueOf(h).MethodByName("LoginMFA")
+			if !method.IsValid() {
+				t.Fatal("MFA login handler missing")
+			}
+			method.Call([]reflect.Value{reflect.ValueOf(ctx)})
+			if rec.Code != tc.status {
+				t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+			}
+			if !reflect.DeepEqual(m.calls, tc.calls) {
+				t.Fatalf("calls=%v want=%v", m.calls, tc.calls)
+			}
+			if tc.name == "invalid challenge" && users.calls != 0 {
+				t.Fatal("user lookup after invalid challenge")
+			}
+			if strings.Contains(rec.Body.String(), "private") || strings.Contains(rec.Body.String(), "123456") || strings.Contains(rec.Body.String(), "challenge") {
+				t.Fatal("secret exposed")
+			}
+			if tc.status == 429 && rec.Header().Get("Retry-After") == "" {
+				t.Fatal("missing Retry-After")
+			}
+			if tc.status != 200 {
+				if tokens.generated != 0 || sessions.createdAccess != "" || len(events.kinds) != 0 {
+					t.Fatal("failure created token, session or event")
+				}
+				return
+			}
+			if sessions.aal != 2 || sessions.createdRefresh == "" || len(events.kinds) != 1 || events.kinds[0] != domainuser.Login || len(audit.events) != 1 || audit.events[0].Message != "MFA login" {
+				t.Fatal("incorrect session, event or audit")
+			}
+			claims, err := tokens.Claims(sessions.createdAccess)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(claims["amr"], []any{"pwd", "mfa", tc.method}) {
+				t.Fatalf("amr=%v", claims["amr"])
+			}
+		})
+	}
+}
+
+func (m *loginMFADouble) RedeemChallenge(context.Context, string) (domainmfa.Challenge, error) {
+	return domainmfa.Challenge{}, nil
+}
+func (m *loginMFADouble) CompleteChallenge(context.Context, domainmfa.Challenge) error { return nil }
+func (m *loginMFADouble) Verify(context.Context, string, string) error                 { return nil }
+func (m *loginMFADouble) VerifyBackup(context.Context, string, string) error           { return nil }
+
+func TestLoginMFAWrongCodeCanRetryChallenge(t *testing.T) {
+	h := newUserHandlerForTest()
+	m := &mfaCompletionDouble{challenge: domainmfa.Challenge{UserID: "user-1", AMR: []string{"pwd"}}, verifyErr: domainmfa.ErrInvalidCode}
+	h.MFA = m
+	for i := 0; i < 2; i++ {
+		if i == 1 {
+			m.verifyErr = nil
+		}
+		ctx, rec := newUserHandlerTestContext(t, http.MethodPost, "/login/mfa", `{"mfa_token":"challenge","code":"123456"}`, nil)
+		h.LoginMFA(ctx)
+		if (i == 0 && rec.Code != 401) || (i == 1 && rec.Code != 200) {
+			t.Fatalf("attempt %d status %d", i, rec.Code)
+		}
+	}
+	if !reflect.DeepEqual(m.calls, []string{"redeem", "verify", "redeem", "verify", "complete"}) {
+		t.Fatalf("calls: %v", m.calls)
+	}
+}
+
+func TestLoginMFARejectsUnavailableUser(t *testing.T) {
+	for _, deleted := range []bool{false, true} {
+		h := newUserHandlerForTest()
+		svc := h.Service.(*userServiceTestDouble)
+		if deleted {
+			svc.user.DeletedAt.Valid = true
+		} else {
+			svc.err = errors.New("missing")
+		}
+		m := &mfaCompletionDouble{challenge: domainmfa.Challenge{UserID: "user-1"}}
+		h.MFA = m
+		events := &recordedEvents{}
+		h.Events = events
+		tokens := &countedLoginTokens{TokenIssuer: h.Tokens}
+		h.Tokens = tokens
+		ctx, rec := newUserHandlerTestContext(t, http.MethodPost, "/login/mfa", `{"mfa_token":"challenge","code":"123456"}`, nil)
+		h.LoginMFA(ctx)
+		if rec.Code != 401 || !reflect.DeepEqual(m.calls, []string{"redeem"}) || tokens.generated != 0 || len(events.kinds) != 0 {
+			t.Fatalf("status %d, calls %v", rec.Code, m.calls)
+		}
+	}
+}
+
+func TestLoginSessionAALDefaults(t *testing.T) {
+	for _, kind := range []string{"password", "google", "reissue"} {
+		t.Run(kind, func(t *testing.T) {
+			h := newUserHandlerForTest()
+			sessions := &mfaSessionDouble{}
+			h.SessionSvc = sessions
+			ctx, rec := newUserHandlerTestContext(t, http.MethodPost, "/", `{"identifier":"jane@example.com","password":"secret123","id_token":"dummy"}`, nil)
+			switch kind {
+			case "password":
+				h.Login(ctx)
+			case "google":
+				h.GoogleLogin(ctx)
+			case "reissue":
+				user := h.Service.(*userServiceTestDouble).user
+				if err := h.reissueSession(ctx, ctx.Request.Context(), &user, "access", "refresh", "test"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if rec.Code != 200 || sessions.aal != 1 || sessions.createdAccess == "" {
+				t.Fatalf("status=%d aal=%d", rec.Code, sessions.aal)
+			}
+		})
+	}
+}
+
+func (s *mfaSessionDouble) GetSessionByToken(context.Context, string) (*domainsession.Session, error) {
+	return nil, domainsession.ErrNotFound
 }

@@ -432,7 +432,7 @@ func (h *Handler) Login(ctx *gin.Context) {
 
 	h.resetLoginLimiter(ctx, logPrefix, h.LoginLimiter, loginIdentifier)
 	h.resetLoginLimiter(ctx, logPrefix, h.IdentifierLimiter, identifierKey(normalizedIdentifier))
-	if err := h.createLoginSession(ctx, reqCtx, &loggedInUser, token, refreshToken, logPrefix); err != nil {
+	if err := h.createLoginSession(ctx, reqCtx, &loggedInUser, token, refreshToken, logPrefix, 1); err != nil {
 		respondStepFailed(ctx, logID, logPrefix, "SessionSvc.CreateSession", err)
 		return
 	}
@@ -542,7 +542,7 @@ func (h *Handler) GoogleLogin(ctx *gin.Context) {
 		return
 	}
 
-	if err := h.createLoginSession(ctx, reqCtx, &user, accessToken, refreshToken, logPrefix); err != nil {
+	if err := h.createLoginSession(ctx, reqCtx, &user, accessToken, refreshToken, logPrefix, 1); err != nil {
 		respondStepFailed(ctx, logID, logPrefix, "SessionSvc.CreateSession", err)
 		return
 	}

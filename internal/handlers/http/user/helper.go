@@ -199,14 +199,14 @@ func (h *Handler) resetLoginLimiter(ctx *gin.Context, logPrefix string, limiter 
 
 // createLoginSession stores the login's session. A login whose session cannot
 // be stored is an error: with sessions on, Auth would reject its tokens anyway.
-func (h *Handler) createLoginSession(ctx *gin.Context, reqCtx context.Context, user *domainuser.Users, token, refreshToken, logPrefix string) error {
+func (h *Handler) createLoginSession(ctx *gin.Context, reqCtx context.Context, user *domainuser.Users, token, refreshToken, logPrefix string, aal int) error {
 	if h.SessionSvc == nil {
 		return nil
 	}
 	session, err := h.SessionSvc.CreateSession(reqCtx, user, token, refreshToken, domainsession.RequestMeta{
 		IP:        ctx.ClientIP(),
 		UserAgent: ctx.GetHeader("User-Agent"),
-	}, 1)
+	}, aal)
 	if err != nil {
 		return err
 	}
@@ -683,7 +683,7 @@ func (h *Handler) reissueSession(ctx *gin.Context, reqCtx context.Context, user 
 	if err := h.SessionSvc.DestroyAllUserSessions(reqCtx, user.ID); err != nil {
 		return err
 	}
-	return h.createLoginSession(ctx, reqCtx, user, accessToken, refreshToken, logPrefix)
+	return h.createLoginSession(ctx, reqCtx, user, accessToken, refreshToken, logPrefix, 1)
 }
 
 // currentSession is the session of the request's access token, or nil.

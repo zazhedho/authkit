@@ -234,7 +234,7 @@ func (s *Service) Verify(ctx context.Context, user, code string) error {
 	if !advanced {
 		return domainmfa.ErrInvalidCode
 	}
-	if err = s.deps.Repository.ResetAttempts(ctx, c.ID); err != nil {
+	if err = s.deps.Repository.ResetAttempts(ctx, c.ID); err != nil && !errors.Is(err, domaincredential.ErrCredentialLocked) {
 		return s.attemptError(ctx, user, err)
 	}
 	if s.deps.Repository.MarkUsed(ctx, c.ID) != nil {
@@ -272,7 +272,7 @@ func (s *Service) VerifyBackup(ctx context.Context, user, code string) error {
 	if !used {
 		return s.invalid(ctx, user, c.ID)
 	}
-	if err = s.deps.Repository.ResetAttempts(ctx, c.ID); err != nil {
+	if err = s.deps.Repository.ResetAttempts(ctx, c.ID); err != nil && !errors.Is(err, domaincredential.ErrCredentialLocked) {
 		return s.attemptError(ctx, user, err)
 	}
 	if s.deps.Notifier != nil {

@@ -178,6 +178,9 @@ func (r *fakeRepo) ResetAttempts(_ context.Context, id string) error {
 	if r.fail == "reset" {
 		return errFailure
 	}
+	if r.fail == "reset-locked" {
+		return domaincredential.ErrCredentialLocked
+	}
 	c, ok := r.items[id]
 	if !ok {
 		return domaincredential.ErrNotFound
@@ -683,5 +686,20 @@ func TestRegenerateFailsWhenOldCodeConsumedBeforeCAS(t *testing.T) {
 	close(r.continueReplace)
 	if err := <-result; !errors.Is(err, domainmfa.ErrOperation) {
 		t.Fatal(err)
+	}
+}
+
+func TestVerifiedCodeSucceedsWhenAConcurrentFailureLockedTheCredential(t *testing.T) {
+	for name, verify := range map[string]func(loginVerifier) error{
+		"totp":   func(v loginVerifier) error { return v.Verify(context.Background(), "user", "123456") },
+		"backup": func(v loginVerifier) error { return v.VerifyBackup(context.Background(), "user", "code0") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, r, _ := confirmedFixture(t)
+			r.fail = "reset-locked"
+			if err := verify(verifier(t, s)); err != nil {
+				t.Fatalf("a verified, consumed code was rejected: %v", err)
+			}
+		})
 	}
 }

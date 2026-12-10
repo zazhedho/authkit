@@ -43,3 +43,11 @@ func TestMountedLoginMFAChallengeIsRejectedByAuth(t *testing.T) {
 		t.Fatalf("challenge authentication status=%d", code)
 	}
 }
+
+func TestLoginMFADisabledRouteIsAbsent(t *testing.T) {
+	core, _ := newCore(t, nil)
+	engine := mountedEngine(t, core)
+	if code := do(engine, http.MethodPost, "/api/user/login/mfa", "").Code; code != http.StatusNotFound {
+		t.Fatalf("status=%d, want 404", code)
+	}
+}

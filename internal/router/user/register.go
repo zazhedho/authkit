@@ -22,6 +22,9 @@ func Register(r gin.IRouter, d module.Deps) error {
 		user.POST("/register", d.RegisterLimit, h.Register)
 		user.POST("/register/otp/send", d.RegisterLimit, h.SendRegisterOTP)
 		user.POST("/login", d.AuthLimit, h.Login)
+		if h.MFA != nil {
+			user.POST("/login/mfa", d.AuthLimit, h.LoginMFA)
+		}
 		user.POST("/google/login", d.AuthLimit, h.GoogleLogin)
 		user.POST("/refresh-token", d.AuthLimit, h.RefreshToken)
 		user.POST("/forgot-password", d.AuthLimit, h.ForgotPassword)

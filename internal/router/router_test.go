@@ -419,7 +419,10 @@ func routeTable(t *testing.T, core *Core) string {
 func TestRouteTableIsPinned(t *testing.T) {
 	plain, _ := newCore(t, nil)
 	_, client := newMiniRedis(t)
-	withRedis, _ := newCore(t, func(c *config.Config) { c.Redis = client })
+	withRedis, _ := newCore(t, func(c *config.Config) {
+		c.Redis = client
+		c.MFA = config.MFAConfig{Enabled: true, Issuer: "test", CurrentKeyID: "test", Keys: map[string]string{"test": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="}}
+	})
 	got := "# without Redis\n" + routeTable(t, plain) + "\n# with Redis\n" + routeTable(t, withRedis)
 	if *updateRoutes {
 		if err := os.MkdirAll(filepath.Dir(routesGolden), 0o750); err != nil {

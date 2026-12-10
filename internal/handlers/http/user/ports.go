@@ -5,6 +5,7 @@ import (
 	"time"
 
 	domainauth "github.com/zazhedho/authkit/internal/domain/auth"
+	domainmfa "github.com/zazhedho/authkit/internal/domain/mfa"
 	dtoshared "github.com/zazhedho/authkit/internal/dto/shared"
 
 	domainsession "github.com/zazhedho/authkit/internal/domain/session"
@@ -69,6 +70,10 @@ type AppConfigService interface {
 type MFAService interface {
 	Enabled(context.Context, string) (bool, error)
 	IssueChallenge(context.Context, string, []string, time.Time) (string, error)
+	RedeemChallenge(context.Context, string) (domainmfa.Challenge, error)
+	CompleteChallenge(context.Context, domainmfa.Challenge) error
+	Verify(context.Context, string, string) error
+	VerifyBackup(context.Context, string, string) error
 }
 
 // OTPService sends and verifies registration OTP codes.

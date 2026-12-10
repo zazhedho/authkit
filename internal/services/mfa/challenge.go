@@ -7,14 +7,7 @@ import (
 	domainmfa "github.com/zazhedho/authkit/internal/domain/mfa"
 )
 
-type Challenge struct {
-	UserID    string
-	AMR       []string
-	AuthTime  time.Time
-	JTI       string
-	ExpiresAt time.Time
-	IssuedAt  time.Time
-}
+type Challenge = domainmfa.Challenge
 
 func (s *Service) IssueChallenge(_ context.Context, userID string, amr []string, authTime time.Time) (string, error) {
 	if missing(s.deps.ChallengeTokens) {
