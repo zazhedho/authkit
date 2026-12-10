@@ -6,10 +6,11 @@ import (
 	"errors"
 
 	"fmt"
-	"github.com/jackc/pgx/v5/pgconn"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"gorm.io/gorm"
