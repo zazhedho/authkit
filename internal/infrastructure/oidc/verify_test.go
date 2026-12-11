@@ -258,6 +258,49 @@ func TestDiscoveryUsesIssuerPathAndExactIssuer(t *testing.T) {
 	}
 }
 
+func TestGoogleLegacyIssuerClaimIsAcceptedOnlyForCanonicalConfiguredIssuer(t *testing.T) {
+	cases := []struct {
+		name     string
+		issuer   string
+		wantPass bool
+	}{
+		{name: "canonical Google issuer", issuer: "https://accounts.google.com", wantPass: true},
+		{name: "other issuer", issuer: testIssuer},
+		{name: "Google issuer with trailing slash", issuer: "https://accounts.google.com/"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			provider := Provider{Issuer: tc.issuer, ClientIDs: []string{"client-1"}, Algs: []string{"RS256"}}
+			f := newTestFixture(t, provider)
+			identity, err := f.verifier.Verify(context.Background(), f.rsaToken(t, func(claims jwt.MapClaims) {
+				claims["iss"] = "accounts.google.com"
+			}), "nonce-1")
+			if tc.wantPass {
+				if err != nil {
+					t.Fatal(err)
+				}
+				if identity.Issuer != provider.Issuer {
+					t.Fatalf("identity issuer = %q, want configured issuer %q", identity.Issuer, provider.Issuer)
+				}
+				return
+			}
+			if !errors.Is(err, ErrInvalidToken) {
+				t.Fatalf("err = %v, want ErrInvalidToken", err)
+			}
+		})
+	}
+}
+
+func TestGoogleDiscoveryIssuerStillMatchesExactly(t *testing.T) {
+	provider := Provider{Issuer: "https://accounts.google.com", ClientIDs: []string{"client-1"}, Algs: []string{"RS256"}}
+	f := newTestFixture(t, provider)
+	f.transport.discoveryBody = makeDiscovery("accounts.google.com", "https://keys.other.example/jwks")
+	_, err := f.verifier.Verify(context.Background(), f.rsaToken(t, nil), "nonce-1")
+	if !errors.Is(err, ErrKeysUnavailable) {
+		t.Fatalf("err = %v, want ErrKeysUnavailable", err)
+	}
+}
+
 func TestDiscoveryIssuerMismatchIsKeysUnavailable(t *testing.T) {
 	f := newTestFixture(t, defaultProvider())
 	f.transport.discoveryBody = makeDiscovery("https://attacker.example/", "https://keys.other.example/jwks")

@@ -22,6 +22,7 @@ type Service struct {
 	Events            EventEmitter
 	BeforeRegister    func(context.Context, string) error
 	UserRepo          Repository
+	Credentials       OIDCCredentialRepository
 	BlacklistRepo     TokenRevocations
 	RoleRepo          RoleRepository
 	PermissionRepo    PermissionRepository
@@ -32,10 +33,7 @@ type Service struct {
 	sessions SessionRevoker
 	Tokens   TokenIssuer
 	// DefaultRole is the role given to public registrations; empty means viewer.
-	DefaultRole     string
-	GoogleClientIDs []string
-	// GoogleVerifier checks Google ID tokens; the root package injects it.
-	GoogleVerifier GoogleVerifier
+	DefaultRole string
 	// PhoneLogin lets a user sign in with a phone number. Phone numbers are
 	// not verified, so it is off by default.
 	PhoneLogin        bool
@@ -52,8 +50,7 @@ type Options struct {
 	EmailVerification EmailVerificationSender
 	Tokens            TokenIssuer
 	DefaultRole       string
-	GoogleClientIDs   []string
-	GoogleVerifier    GoogleVerifier
+	Credentials       OIDCCredentialRepository
 	PhoneLogin        bool
 	ReservedUsernames []string
 	PermissionCache   PermissionCache
@@ -68,6 +65,7 @@ func NewService(userRepo Repository, blacklistRepo TokenRevocations, roleRepo Ro
 		Events:            opts.Events,
 		BeforeRegister:    opts.BeforeRegister,
 		UserRepo:          userRepo,
+		Credentials:       opts.Credentials,
 		EmailVerification: opts.EmailVerification,
 		BlacklistRepo:     blacklistRepo,
 		RoleRepo:          roleRepo,
@@ -76,8 +74,6 @@ func NewService(userRepo Repository, blacklistRepo TokenRevocations, roleRepo Ro
 		sessions:          opts.Sessions,
 		Tokens:            opts.Tokens,
 		DefaultRole:       opts.DefaultRole,
-		GoogleClientIDs:   opts.GoogleClientIDs,
-		GoogleVerifier:    opts.GoogleVerifier,
 		PhoneLogin:        opts.PhoneLogin,
 		NewID:             opts.NewID,
 		PasswordPolicy:    opts.PasswordPolicy,

@@ -956,7 +956,7 @@ func TestUserHandlerAuthErrorBranches(t *testing.T) {
 	handler.Login(ctx)
 	assertUserHandlerStatus(t, rec, http.StatusInternalServerError)
 
-	handler = New(&userServiceTestDouble{googleErr: domainuser.ErrGoogleNotConfigured}, nil, nil, nil, testHandlerOptions())
+	handler = New(&userServiceTestDouble{googleErr: domainuser.ErrOIDCNotConfigured}, nil, nil, nil, testHandlerOptions())
 	ctx, rec = newUserHandlerTestContext(t, http.MethodPost, "/google/login", `{"id_token":"token"}`, nil)
 	handler.GoogleLogin(ctx)
 	assertUserHandlerStatus(t, rec, http.StatusServiceUnavailable)
@@ -1017,6 +1017,28 @@ func TestUserHandlerAuthErrorBranches(t *testing.T) {
 	ctx, rec = newUserHandlerTestContext(t, http.MethodPost, "/logout", "", nil)
 	handler.Logout(ctx)
 	assertUserHandlerStatus(t, rec, http.StatusInternalServerError)
+}
+
+func TestGoogleLoginMapsOIDCErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		want int
+	}{
+		{name: "not configured", err: domainuser.ErrOIDCNotConfigured, want: http.StatusServiceUnavailable},
+		{name: "invalid token", err: domainuser.ErrOIDCTokenInvalid, want: http.StatusUnauthorized},
+		{name: "email missing", err: domainuser.ErrOIDCEmailMissing, want: http.StatusUnauthorized},
+		{name: "email unverified", err: domainuser.ErrOIDCEmailUnverified, want: http.StatusUnauthorized},
+		{name: "registration disabled", err: domainuser.ErrPublicRegistrationDisabled, want: http.StatusForbidden},
+		{name: "credential conflict", err: domainuser.ErrDuplicate, want: http.StatusConflict},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			handler := New(&userServiceTestDouble{googleErr: tc.err}, nil, nil, nil, testHandlerOptions())
+			ctx, rec := newUserHandlerTestContext(t, http.MethodPost, "/google/login", `{"id_token":"token"}`, nil)
+			handler.GoogleLogin(ctx)
+			assertUserHandlerStatus(t, rec, tc.want)
+		})
+	}
 }
 
 func TestUserHandlerOTPErrorBranches(t *testing.T) {

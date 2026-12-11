@@ -86,6 +86,17 @@ func TestGoogleIDTokenIsVerifiedOfflineAndKeysAreCached(t *testing.T) {
 	}
 }
 
+func TestGoogleIDTokenWithUnverifiedEmailReturnsIdentityForServicePolicy(t *testing.T) {
+	f := newGoogleFixture(t)
+	info, err := Verify(context.Background(), f.token(t, func(c jwt.MapClaims) { c["email_verified"] = false }), []string{"client-1"})
+	if err != nil {
+		t.Fatalf("Verify() error = %v, want identity for service policy", err)
+	}
+	if info.EmailVerified {
+		t.Fatal("EmailVerified = true, want false")
+	}
+}
+
 func TestGoogleIDTokenRejections(t *testing.T) {
 	f := newGoogleFixture(t)
 	other, _ := rsa.GenerateKey(rand.Reader, 2048)
@@ -99,7 +110,6 @@ func TestGoogleIDTokenRejections(t *testing.T) {
 		"no expiry":             {func(c jwt.MapClaims) { delete(c, "exp") }, ErrInvalidToken},
 		"no issue time":         {func(c jwt.MapClaims) { delete(c, "iat") }, ErrInvalidToken},
 		"future issue time":     {func(c jwt.MapClaims) { c["iat"] = time.Now().Add(time.Minute).Unix() }, ErrInvalidToken},
-		"email not verified":    {func(c jwt.MapClaims) { c["email_verified"] = false }, ErrInvalidToken},
 		"missing subject":       {func(c jwt.MapClaims) { delete(c, "sub") }, ErrInvalidToken},
 		"missing email":         {func(c jwt.MapClaims) { c["email"] = "" }, ErrNoEmail},
 		"string email_verified": {func(c jwt.MapClaims) { c["email_verified"] = "true" }, nil},

@@ -15,8 +15,6 @@ CREATE TABLE IF NOT EXISTS users (
     password_changed_at TIMESTAMPTZ,
     -- Tokens issued at or before this instant are void; set from the database clock in the same statement as a role, password or email change.
     tokens_valid_after TIMESTAMPTZ,
-    -- The "sub" of the linked Google account.
-    google_subject VARCHAR(255),
     login_provider VARCHAR(50) DEFAULT 'local',
     avatar_url TEXT,
     metadata JSONB DEFAULT '{}'::jsonb,
@@ -31,8 +29,6 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username ON users(username)
     WHERE deleted_at IS NULL AND username IS NOT NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS idx_users_phone ON users(phone)
     WHERE deleted_at IS NULL AND phone IS NOT NULL AND phone <> '';
-CREATE UNIQUE INDEX IF NOT EXISTS ux_users_google_subject ON users(google_subject)
-    WHERE deleted_at IS NULL AND google_subject IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_users_role ON users(role);
 CREATE INDEX IF NOT EXISTS idx_users_login_provider ON users(login_provider);
 CREATE INDEX IF NOT EXISTS idx_users_last_login_at ON users(last_login_at);
@@ -54,6 +50,8 @@ CREATE TABLE IF NOT EXISTS user_credentials (
 
 CREATE UNIQUE INDEX IF NOT EXISTS ux_user_credentials_type_identifier
     ON user_credentials(type, identifier) WHERE identifier <> '';
+CREATE UNIQUE INDEX IF NOT EXISTS ux_user_credentials_user_oidc_issuer
+    ON user_credentials(user_id, split_part(identifier, '|', 1)) WHERE type = 'oidc' AND identifier <> '';
 CREATE UNIQUE INDEX IF NOT EXISTS ux_user_credentials_user_type_mfa
     ON user_credentials(user_id, type) WHERE type IN ('totp', 'backup_codes');
 CREATE INDEX IF NOT EXISTS idx_user_credentials_user_id ON user_credentials(user_id);

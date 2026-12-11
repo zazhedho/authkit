@@ -87,9 +87,6 @@ func (m *memUsers) GetByEmail(_ context.Context, email string) (domainuser.Users
 func (m *memUsers) GetByPhone(context.Context, string) (domainuser.Users, error) {
 	return domainuser.Users{}, domainuser.ErrNotFound
 }
-func (m *memUsers) GetByGoogleSubject(context.Context, string) (domainuser.Users, error) {
-	return domainuser.Users{}, domainuser.ErrNotFound
-}
 func (m *memUsers) UpdateFields(_ context.Context, id string, f map[string]any) error {
 	_, err := m.write(id, f, false)
 	return err
@@ -97,11 +94,24 @@ func (m *memUsers) UpdateFields(_ context.Context, id string, f map[string]any) 
 func (m *memUsers) UpdateFieldsRevoking(_ context.Context, id string, f map[string]any) (time.Time, error) {
 	return m.write(id, f, true)
 }
+func (m *memUsers) UpdateFieldsIfEmailMatches(_ context.Context, id, email string, f map[string]any) error {
+	_, err := m.writeIfEmailMatches(id, email, f, false)
+	return err
+}
+func (m *memUsers) UpdateFieldsRevokingIfEmailMatches(_ context.Context, id, email string, f map[string]any) (time.Time, error) {
+	return m.writeIfEmailMatches(id, email, f, true)
+}
 func (m *memUsers) write(id string, f map[string]any, revoke bool) (time.Time, error) {
+	return m.writeConditional(id, nil, f, revoke)
+}
+func (m *memUsers) writeIfEmailMatches(id, email string, f map[string]any, revoke bool) (time.Time, error) {
+	return m.writeConditional(id, &email, f, revoke)
+}
+func (m *memUsers) writeConditional(id string, email *string, f map[string]any, revoke bool) (time.Time, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	u, ok := m.byID[id]
-	if !ok {
+	if !ok || email != nil && u.Email != *email {
 		return time.Time{}, domainuser.ErrNotFound
 	}
 	if v, ok := f["password"].(string); ok {
@@ -216,7 +226,7 @@ func newE2E(t *testing.T, withRedis bool) *e2e {
 		sessionSvc, revoker, index = svc, svc, repo
 	}
 	userSvc := serviceuser.NewService(h.users, blacklist, noRoles{}, noPermissions{}, serviceuser.Options{Tokens: tokens, Sessions: revoker, PasswordPolicy: domainuser.PasswordPolicy{Checker: testPasswordChecker{}}})
-	handler := httpuser.New(userSvc, sessionSvc, nil, discardAudit{}, httpuser.Options{
+	handler := httpuser.New(&googleLoginAdapter{Service: userSvc}, sessionSvc, nil, discardAudit{}, httpuser.Options{
 		Tokens: tokens,
 		Settings: httpuser.Settings{
 			AccessTTL: 15 * time.Minute, RefreshTTL: time.Hour, SessionMaxLifetime: 24 * time.Hour,

@@ -75,8 +75,17 @@ func TestCreateReturnsGeneratedCredentialID(t *testing.T) {
 func TestCredentialLookupRejectsEmptyIdentifier(t *testing.T) {
 	db, _ := testutil.NewMockDB(t)
 	_, err := NewRepository(db).GetByIdentifier(t.Context(), "totp", "")
-	if err == nil || !errors.Is(err, gorm.ErrRecordNotFound) {
+	if err == nil || !errors.Is(err, domaincredential.ErrNotFound) {
 		t.Fatalf("expected not found, got %v", err)
+	}
+}
+
+func TestCredentialLookupReturnsDomainNotFound(t *testing.T) {
+	db, mock := testutil.NewMockDB(t)
+	mock.ExpectQuery(`SELECT .* FROM user_credentials WHERE type`).WillReturnRows(sqlmock.NewRows([]string{"id", "user_id", "type", "identifier", "config"}))
+	_, err := NewRepository(db).GetByIdentifier(t.Context(), "oidc", "issuer|subject")
+	if !errors.Is(err, domaincredential.ErrNotFound) {
+		t.Fatalf("err = %v, want credential not found", err)
 	}
 }
 
@@ -262,7 +271,7 @@ func TestCredentialCreateMapsDuplicate(t *testing.T) {
 		db, mock := testutil.NewMockDB(t)
 		mock.ExpectExec(`INSERT INTO user_credentials`).WillReturnError(duplicate)
 		err := NewRepository(db).Create(t.Context(), &domaincredential.Credential{})
-		if !errors.Is(err, gorm.ErrDuplicatedKey) || strings.Contains(err.Error(), "secret") {
+		if !errors.Is(err, gorm.ErrDuplicatedKey) || !errors.Is(err, domaincredential.ErrDuplicate) || strings.Contains(err.Error(), "secret") {
 			t.Fatalf("duplicate: %v", err)
 		}
 	}

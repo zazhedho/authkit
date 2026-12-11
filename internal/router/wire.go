@@ -85,6 +85,7 @@ func Wire(cfg config.Config) (*Core, error) {
 	runner := async.New(asyncLimit, asyncTimeout)
 	var mfaService *servicemfa.Service
 	userRepo := repositoryuser.NewRepository(cfg.DB)
+	credentialRepo := repositorycredential.NewRepository(cfg.DB)
 	if cfg.MFA.Enabled {
 		if cfg.Redis == nil {
 			return nil, errors.New("authkit: MFA requires Redis")
@@ -106,7 +107,7 @@ func Wire(cfg config.Config) (*Core, error) {
 		if appName == "" {
 			appName = cfg.AppName
 		}
-		mfaService, err = servicemfa.NewService(servicemfa.Dependencies{Repository: repositorycredential.NewRepository(cfg.DB), KeyRing: ring, TOTP: mfaCrypto{}, BackupCodes: mfaCrypto{}, Issuer: cfg.MFA.Issuer, Clock: time.Now, Notifier: mfaNotifier{users: userRepo, mailer: noticeMailer, appName: appName, runner: runner}, NotFound: gorm.ErrRecordNotFound, ChallengeTokens: mfaChallengeTokens{tokens}, ChallengeStore: repositorymfatoken.NewRepository(cfg.Redis), ChallengeUsers: mfaChallengeUsers{userRepo}})
+		mfaService, err = servicemfa.NewService(servicemfa.Dependencies{Repository: credentialRepo, KeyRing: ring, TOTP: mfaCrypto{}, BackupCodes: mfaCrypto{}, Issuer: cfg.MFA.Issuer, Clock: time.Now, Notifier: mfaNotifier{users: userRepo, mailer: noticeMailer, appName: appName, runner: runner}, NotFound: gorm.ErrRecordNotFound, ChallengeTokens: mfaChallengeTokens{tokens}, ChallengeStore: repositorymfatoken.NewRepository(cfg.Redis), ChallengeUsers: mfaChallengeUsers{userRepo}})
 		if err != nil {
 			return nil, fmt.Errorf("authkit: MFA service: %w", err)
 		}
@@ -176,17 +177,17 @@ func Wire(cfg config.Config) (*Core, error) {
 	userSvc := serviceuser.NewService(userRepo, blacklistRepo, roleRepo, permissionRepo, serviceuser.Options{
 		Events:            delivery,
 		BeforeRegister:    cfg.BeforeRegister,
+		Credentials:       credentialRepo,
 		Tokens:            tokens,
 		PasswordPolicy:    cfg.PasswordPolicy,
 		DefaultRole:       cfg.DefaultRole,
-		GoogleClientIDs:   cfg.GoogleClientIDs,
 		PhoneLogin:        cfg.PhoneLogin,
-		GoogleVerifier:    verifyGoogle,
 		PermissionCache:   invalidator,
 		Sessions:          sessionRevoker,
 		ReservedUsernames: cfg.ReservedUsernames,
 		EmailVerification: emailChangeSender,
 	})
+	googleUserSvc := &googleLoginAdapter{Service: userSvc, clientIDs: cfg.GoogleClientIDs}
 
 	// One cache serves permission sets and auth states.
 	cache := cachepermission.New(cfg.Redis)
@@ -207,7 +208,7 @@ func Wire(cfg config.Config) (*Core, error) {
 		MFA:        mfaService,
 		Tokens:     tokens,
 		Middleware: authMiddleware,
-		Users:      userSvc,
+		Users:      googleUserSvc,
 		Async:      runner,
 		EventAsync: eventRunner,
 		Audit:      auditSvc,
@@ -224,7 +225,7 @@ func Wire(cfg config.Config) (*Core, error) {
 			),
 			RegisterLimit: registerRateLimit(cfg),
 			AuthLimit:     authRateLimit(cfg),
-			User: httpuser.New(userSvc, sessionSvc, loginLimiter, auditSvc, httpuser.Options{
+			User: httpuser.New(googleUserSvc, sessionSvc, loginLimiter, auditSvc, httpuser.Options{
 				MFA:                 loginMFA,
 				Events:              delivery,
 				BeforeRegister:      cfg.BeforeRegister,

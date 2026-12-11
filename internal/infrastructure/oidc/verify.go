@@ -143,7 +143,12 @@ func (v *Verifier) Verify(ctx context.Context, idToken, nonce string) (Identity,
 
 func (v *Verifier) identity(claims jwt.MapClaims, nonce string, now time.Time) (Identity, bool) {
 	issuer, ok := claims["iss"].(string)
-	if !ok || issuer != v.provider.Issuer {
+	if !ok {
+		return Identity{}, false
+	}
+	if issuer == "accounts.google.com" && v.provider.Issuer == "https://accounts.google.com" {
+		issuer = v.provider.Issuer
+	} else if issuer != v.provider.Issuer {
 		return Identity{}, false
 	}
 	audiences, err := claims.GetAudience()

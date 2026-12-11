@@ -9,11 +9,11 @@ var (
 	ErrDuplicate = errors.New("user already exists")
 )
 
-// Google sign-in and registration policy failures.
 var (
-	ErrGoogleNotConfigured        = errors.New("google login is not configured")
-	ErrGoogleTokenInvalid         = errors.New("invalid google token")
-	ErrGoogleEmailMissing         = errors.New("google account email is not available")
+	ErrOIDCNotConfigured          = errors.New("OIDC login is not configured")
+	ErrOIDCTokenInvalid           = errors.New("invalid OIDC token")
+	ErrOIDCEmailMissing           = errors.New("OIDC account email is not available")
+	ErrOIDCEmailUnverified        = errors.New("OIDC account email is not verified")
 	ErrPublicRegistrationDisabled = errors.New("public registration is currently disabled")
 )
 

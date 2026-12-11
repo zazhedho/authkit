@@ -212,8 +212,7 @@ func maxAge(cacheControl string) time.Duration {
 	return defaultCertsTTL
 }
 
-// Verify checks an ID token: RS256 signature, issuer, audience, expiry and a
-// verified email.
+// Verify checks an ID token's signature, issuer, audience and expiry.
 func Verify(ctx context.Context, idToken string, clientIDs []string) (Identity, error) {
 	if strings.TrimSpace(idToken) == "" {
 		return Identity{}, ErrInvalidToken
@@ -271,7 +270,7 @@ func Verify(ctx context.Context, idToken string, clientIDs []string) (Identity, 
 	case string:
 		info.EmailVerified = strings.EqualFold(v, "true")
 	}
-	if !info.EmailVerified || info.Subject == "" {
+	if info.Subject == "" {
 		return Identity{}, ErrInvalidToken
 	}
 	if addr, err := mail.ParseAddress(info.Email); err != nil || addr.Address != info.Email {

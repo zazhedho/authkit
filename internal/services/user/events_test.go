@@ -26,24 +26,24 @@ func TestResetPasswordEmitsAfterDatabaseChange(t *testing.T) {
 	}
 }
 
-func TestGoogleRegistrationEmitsAfterAccountCreation(t *testing.T) {
-	withGoogleIdentity(t, googleTokenInfo{Email: "new@example.com", EmailVerified: "true", Subject: "sub-9", Name: "New"})
+func TestOIDCRegistrationEmitsAfterAccountCreation(t *testing.T) {
 	repo := &userRepoMock{emailErr: domainuser.ErrNotFound}
-	svc, _ := googleService(t, repo)
+	svc, _ := oidcService(t, repo, &oidcCredentialsMock{})
 	recorder := &eventRecorder{}
 	svc.Events = recorder
-	user, created, err := svc.LoginWithGoogle(context.Background(), dtouser.GoogleLogin{IDToken: "dummy"}, dtouser.LoginMetadata{}, true)
+	identity := oidcIdentity(oidcTestIssuer, "sub-9", "new@example.com", true)
+	user, created, err := svc.LoginWithOIDC(context.Background(), "google", identity, dtouser.LoginMetadata{}, true)
 	if err != nil || !created || recorder.kind != domainuser.Register || recorder.user != user.ID {
 		t.Fatalf("created=%v err=%v event=%+v", created, err, recorder)
 	}
 }
 
-func TestGoogleRegistrationHonorsVeto(t *testing.T) {
-	withGoogleIdentity(t, googleTokenInfo{Email: "new@example.com", EmailVerified: "true", Subject: "sub-9"})
+func TestOIDCRegistrationHonorsVeto(t *testing.T) {
 	repo := &userRepoMock{emailErr: domainuser.ErrNotFound}
-	svc, _ := googleService(t, repo)
+	svc, _ := oidcService(t, repo, &oidcCredentialsMock{})
 	svc.BeforeRegister = func(context.Context, string) error { return errors.New("private hook detail") }
-	_, created, err := svc.LoginWithGoogle(context.Background(), dtouser.GoogleLogin{IDToken: "t"}, dtouser.LoginMetadata{}, true)
+	identity := oidcIdentity(oidcTestIssuer, "sub-9", "new@example.com", true)
+	_, created, err := svc.LoginWithOIDC(context.Background(), "google", identity, dtouser.LoginMetadata{}, true)
 	if created || !errors.Is(err, domainuser.ErrPublicRegistrationDisabled) {
 		t.Fatalf("created=%v err=%v", created, err)
 	}

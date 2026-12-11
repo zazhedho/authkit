@@ -3,6 +3,7 @@ package user
 import (
 	"context"
 	"database/sql/driver"
+	"errors"
 	"regexp"
 	"testing"
 
@@ -69,8 +70,8 @@ func TestUserRepositoryStoreOmitsEmptyPhone(t *testing.T) {
 	}
 
 	repo := NewRepository(db)
-	mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO "users" ("id","username","name","email","password","role","role_id","email_verified_at","phone_verified_at","last_login_at","last_login_ip","last_login_user_agent","password_changed_at","tokens_valid_after","google_subject","login_provider","avatar_url","metadata","created_at","updated_at","deleted_at") VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)`)).
-		WithArgs(anyArgs(21)...).
+	mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO "users" ("id","username","name","email","password","role","role_id","email_verified_at","phone_verified_at","last_login_at","last_login_ip","last_login_user_agent","password_changed_at","tokens_valid_after","login_provider","avatar_url","metadata","created_at","updated_at","deleted_at") VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)`)).
+		WithArgs(anyArgs(20)...).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
 	err = repo.Store(context.Background(), domainuser.Users{
@@ -83,6 +84,38 @@ func TestUserRepositoryStoreOmitsEmptyPhone(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("store: %v", err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("expectations: %v", err)
+	}
+}
+
+func TestBuildUpdatesRejectsGoogleSubject(t *testing.T) {
+	if _, err := buildUpdates(map[string]any{"google_subject": "sub-1"}, false); err == nil {
+		t.Fatal("google_subject remains an updatable user column")
+	}
+}
+
+func TestUpdateFieldsIfEmailMatchesGuardsTheUpdate(t *testing.T) {
+	sqlDB, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sqlDB.Close() })
+	db, err := gorm.Open(postgres.New(postgres.Config{Conn: sqlDB, PreferSimpleProtocol: true}), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const id, email = "user-1", "jane@example.com"
+	mock.ExpectBegin()
+	mock.ExpectExec(regexp.QuoteMeta(`UPDATE "users" SET "login_provider"=$1,"updated_at"=$2 WHERE id = $3 AND email = $4 AND "users"."deleted_at" IS NULL`)).
+		WithArgs("google", sqlmock.AnyArg(), id, email).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectRollback()
+
+	err = NewRepository(db).UpdateFieldsIfEmailMatches(context.Background(), id, email, map[string]any{"login_provider": "google"})
+	if !errors.Is(err, domainuser.ErrNotFound) {
+		t.Fatalf("update error = %v, want ErrNotFound", err)
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatalf("expectations: %v", err)

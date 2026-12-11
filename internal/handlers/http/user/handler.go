@@ -492,24 +492,30 @@ func (h *Handler) GoogleLogin(ctx *gin.Context) {
 
 		statusCode := http.StatusBadRequest
 		switch {
-		case errors.Is(err, domainuser.ErrGoogleNotConfigured):
+		case errors.Is(err, domainuser.ErrOIDCNotConfigured):
 			statusCode = http.StatusServiceUnavailable
-		case errors.Is(err, domainuser.ErrGoogleTokenInvalid), errors.Is(err, domainuser.ErrGoogleEmailMissing):
+		case errors.Is(err, domainuser.ErrOIDCTokenInvalid), errors.Is(err, domainuser.ErrOIDCEmailMissing), errors.Is(err, domainuser.ErrOIDCEmailUnverified):
 			statusCode = http.StatusUnauthorized
 		case errors.Is(err, domainuser.ErrPublicRegistrationDisabled):
 			statusCode = http.StatusForbidden
+		case errors.Is(err, domainuser.ErrDuplicate):
+			statusCode = http.StatusConflict
 		}
 
 		res := gokit.InternalServerError(logID)
 		switch {
-		case errors.Is(err, domainuser.ErrGoogleNotConfigured):
+		case errors.Is(err, domainuser.ErrOIDCNotConfigured):
 			res = gokit.ErrorResponse(statusCode, gokit.MsgSomethingWrong, logID, "Google login is not configured.")
-		case errors.Is(err, domainuser.ErrGoogleTokenInvalid):
+		case errors.Is(err, domainuser.ErrOIDCTokenInvalid):
 			res = gokit.ErrorResponse(statusCode, gokit.MsgSomethingWrong, logID, "Invalid Google token.")
-		case errors.Is(err, domainuser.ErrGoogleEmailMissing):
+		case errors.Is(err, domainuser.ErrOIDCEmailMissing):
 			res = gokit.ErrorResponse(statusCode, gokit.MsgSomethingWrong, logID, "Google account email is not available.")
+		case errors.Is(err, domainuser.ErrOIDCEmailUnverified):
+			res = gokit.ErrorResponse(statusCode, gokit.MsgSomethingWrong, logID, "Google account email is not verified.")
 		case errors.Is(err, domainuser.ErrPublicRegistrationDisabled):
 			res = gokit.Forbidden(logID, publicRegistrationDisabledMessage)
+		case errors.Is(err, domainuser.ErrDuplicate):
+			res = gokit.ErrorResponse(statusCode, gokit.MsgExists, logID, "account already exists.")
 		}
 		ctx.JSON(statusCode, res)
 		return

@@ -22,7 +22,6 @@ import (
 	domainuser "github.com/zazhedho/authkit/internal/domain/user"
 	cachepermission "github.com/zazhedho/authkit/internal/infrastructure/cache/permission"
 	"github.com/zazhedho/authkit/internal/infrastructure/token"
-	serviceuser "github.com/zazhedho/authkit/internal/services/user"
 	"github.com/zazhedho/authkit/internal/testutil"
 )
 
@@ -556,15 +555,15 @@ func waitForResets(t *testing.T, m *recordingMailer, want int) {
 
 func TestNewWiresServiceSettings(t *testing.T) {
 	kit, _ := newCore(t, wiringConfig(nil))
-	svc, ok := kit.Users.(*serviceuser.Service)
+	svc, ok := kit.Users.(*googleLoginAdapter)
 	if !ok {
 		t.Fatalf("Users() is %T", kit.Users)
 	}
 	if svc.DefaultRole != "guest-x" {
 		t.Errorf("DefaultRole = %q", svc.DefaultRole)
 	}
-	if len(svc.GoogleClientIDs) != 2 || svc.GoogleClientIDs[0] != "client-1.example.test" {
-		t.Errorf("GoogleClientIDs = %v", svc.GoogleClientIDs)
+	if len(svc.clientIDs) != 2 || svc.clientIDs[0] != "client-1.example.test" {
+		t.Errorf("GoogleClientIDs = %v", svc.clientIDs)
 	}
 }
 
