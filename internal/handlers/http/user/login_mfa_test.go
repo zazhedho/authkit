@@ -365,7 +365,7 @@ func TestLoginSessionAALDefaults(t *testing.T) {
 				h.GoogleLogin(ctx)
 			case "reissue":
 				user := h.Service.(*userServiceTestDouble).user
-				if err := h.reissueSession(ctx, ctx.Request.Context(), &user, "access", "refresh", "test"); err != nil {
+				if _, _, err := h.reissueSession(ctx, ctx.Request.Context(), &user, time.Now(), "test"); err != nil {
 					t.Fatal(err)
 				}
 			}

@@ -497,6 +497,10 @@ When MFA is enabled and a user has a confirmed MFA credential, password and Goog
 
 Authenticated users can set up TOTP, confirm it to receive backup codes once, check whether MFA is enabled, regenerate backup codes with a fresh TOTP code, or disable MFA with their current password and a fresh AAL 2 proof. MFA notifications by email are not available yet.
 
+### Step-up
+
+With MFA enabled, enrolled users need a fresh AAL 2 session for `PUT /user/change/password`, `PUT /user` (including email or phone changes), and `DELETE /user`. Missing, stale, or impersonated proof returns `403` with `error: "step_up_required"`. MFA-disabled and non-enrolled users pass without step-up.
+
 ## Configuration
 
 `authkit.Config` is explicit. `authkit.ConfigFromEnv() (Config, error)` fills it from the environment and is the only code in the module that reads it. `DB`, `Redis` and the mailers are never read from the environment. A typed nil `Redis` or mailer counts as unset.

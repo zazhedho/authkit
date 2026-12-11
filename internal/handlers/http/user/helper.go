@@ -667,23 +667,82 @@ func (h *Handler) confirmOwnPassword(ctx *gin.Context, logID uuid.UUID, logPrefi
 // reissueSession binds the new token pair to the caller's session after a
 // password change and ends every other session. A caller whose token has no
 // session (or whose session passed its lifetime cap) gets a fresh one.
-func (h *Handler) reissueSession(ctx *gin.Context, reqCtx context.Context, user *domainuser.Users, accessToken, refreshToken, logPrefix string) error {
-	if h.SessionSvc == nil {
-		return nil
+func (h *Handler) reissueSession(ctx *gin.Context, reqCtx context.Context, user *domainuser.Users, cutoff time.Time, logPrefix string) (string, string, error) {
+	var current *domainsession.Session
+	if h.SessionSvc != nil {
+		current = h.currentSession(reqCtx, ctx)
 	}
-	current := h.currentSession(reqCtx, ctx)
+	var accessToken, refreshToken string
+	if current != nil {
+		raw, _ := ctx.Get("token")
+		tokenString, _ := raw.(string)
+		if tokenString == "" {
+			return "", "", errors.New("current access token is unavailable")
+		}
+		claims, err := h.Tokens.Claims(tokenString)
+		if err != nil {
+			return "", "", err
+		}
+		amr, hasAMR := claims["amr"].([]any)
+		authTime, hasAuthTime := claims["auth_time"].(float64)
+		if current.AAL >= 2 && (!hasAMR || len(amr) == 0 || !hasAuthTime || authTime <= 0) {
+			return "", "", errors.New("current assurance claims are unavailable")
+		}
+		if hasAMR && len(amr) > 0 && hasAuthTime && authTime > 0 {
+			accessToken, err = h.Tokens.GenerateFromRefresh(user.ID, user.Name, user.Role, cutoff, claims, false)
+			if err != nil {
+				return "", "", err
+			}
+			refreshToken, err = h.Tokens.GenerateFromRefresh(user.ID, user.Name, user.Role, cutoff, claims, true)
+			if err != nil {
+				return "", "", err
+			}
+		} else {
+			accessToken, err = h.Tokens.Generate(user.ID, user.Name, user.Role, cutoff)
+			if err != nil {
+				return "", "", err
+			}
+			refreshToken, err = h.Tokens.GenerateRefresh(user.ID, user.Name, user.Role, cutoff)
+			if err != nil {
+				return "", "", err
+			}
+		}
+	} else {
+		var err error
+		accessToken, err = h.Tokens.Generate(user.ID, user.Name, user.Role, cutoff)
+		if err != nil {
+			return "", "", err
+		}
+		refreshToken, err = h.Tokens.GenerateRefresh(user.ID, user.Name, user.Role, cutoff)
+		if err != nil {
+			return "", "", err
+		}
+	}
+	if h.SessionSvc == nil {
+		return accessToken, refreshToken, nil
+	}
 	if current != nil {
 		if expiry, withinCap := h.sessionExpiry(current.LoginAt); withinCap {
 			if err := h.SessionSvc.DestroyOtherSessions(reqCtx, user.ID, current.SessionID); err != nil {
-				return err
+				return "", "", err
 			}
-			return h.SessionSvc.RotateSessionTokens(reqCtx, current.SessionID, accessToken, refreshToken, expiry)
+			if err := h.SessionSvc.RotateSessionTokens(reqCtx, current.SessionID, accessToken, refreshToken, expiry); err != nil {
+				return "", "", err
+			}
+			return accessToken, refreshToken, nil
 		}
 	}
 	if err := h.SessionSvc.DestroyAllUserSessions(reqCtx, user.ID); err != nil {
-		return err
+		return "", "", err
 	}
-	return h.createLoginSession(ctx, reqCtx, user, accessToken, refreshToken, logPrefix, 1)
+	aal := 1
+	if current != nil && current.AAL >= 1 && current.AAL <= 2 {
+		aal = current.AAL
+	}
+	if err := h.createLoginSession(ctx, reqCtx, user, accessToken, refreshToken, logPrefix, aal); err != nil {
+		return "", "", err
+	}
+	return accessToken, refreshToken, nil
 }
 
 // currentSession is the session of the request's access token, or nil.

@@ -20,10 +20,11 @@ import (
 type Deps struct {
 	// Auth requires a valid access token. Can requires a (resource, action)
 	// permission and runs after Auth.
-	Auth         gin.HandlerFunc
-	Can          func(resource, action string) gin.HandlerFunc
-	RequireAAL2  gin.HandlerFunc
-	RequireFresh gin.HandlerFunc
+	Auth                    gin.HandlerFunc
+	Can                     func(resource, action string) gin.HandlerFunc
+	RequireAAL2             gin.HandlerFunc
+	RequireFresh            gin.HandlerFunc
+	RequireStepUpIfEnrolled gin.HandlerFunc
 
 	// RegisterLimit limits the registration routes and AuthLimit the auth
 	// routes that have no limiter of their own; both are no-ops when off.

@@ -2,6 +2,7 @@ package router
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/zazhedho/authkit/internal/handlers/http/middleware"
@@ -11,6 +12,15 @@ import (
 )
 
 type mfaChallengeTokens struct{ tokens *token.Tokens }
+
+type mfaEnrollment struct{ service *servicemfa.Service }
+
+func (a mfaEnrollment) Enabled(ctx context.Context, userID string) (bool, error) {
+	if a.service == nil {
+		return false, errors.New("MFA service unavailable")
+	}
+	return a.service.Enabled(ctx, userID)
+}
 
 func (a mfaChallengeTokens) GenerateMFAToken(user string, amr []string, authTime time.Time) (string, error) {
 	return a.tokens.GenerateMFAToken(user, amr, authTime)

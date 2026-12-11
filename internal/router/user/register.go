@@ -14,6 +14,9 @@ func Register(r gin.IRouter, d module.Deps) error {
 	if d.User == nil {
 		return errors.New("router: the user handler is missing")
 	}
+	if d.RequireStepUpIfEnrolled == nil {
+		return errors.New("router: MFA step-up middleware is missing")
+	}
 	h := d.User
 	if h.MFA != nil && (d.RequireAAL2 == nil || d.RequireFresh == nil) {
 		return errors.New("router: MFA assurance middleware is missing")
@@ -43,16 +46,17 @@ func Register(r gin.IRouter, d module.Deps) error {
 				userPriv.POST("/mfa/totp/confirm", h.ConfirmMFA)
 				userPriv.DELETE("/mfa/totp", d.RequireAAL2, d.RequireFresh, h.DisableMFA)
 				userPriv.POST("/mfa/backup-codes/regenerate", d.RequireAAL2, d.RequireFresh, h.RegenerateMFABackupCodes)
+				userPriv.POST("/:id/mfa/reset", d.Can("users", "update"), h.ResetMFAByAdmin)
 			}
 			userPriv.POST("/logout", h.Logout)
 			userPriv.GET("", h.GetUserByAuth)
 			userPriv.GET("/:id", d.Can("users", "view"), h.GetUserByID)
 			userPriv.POST("/:id/impersonate", d.Can("users", "impersonate"), h.ImpersonateUser)
 			userPriv.POST("/stop-impersonation", h.StopImpersonation)
-			userPriv.PUT("", h.Update)
+			userPriv.PUT("", d.RequireStepUpIfEnrolled, h.Update)
 			userPriv.PUT("/:id", d.Can("users", "update"), h.UpdateUserByID)
-			userPriv.PUT("/change/password", d.AuthLimit, h.ChangePassword)
-			userPriv.DELETE("", h.Delete)
+			userPriv.PUT("/change/password", d.AuthLimit, d.RequireStepUpIfEnrolled, h.ChangePassword)
+			userPriv.DELETE("", d.RequireStepUpIfEnrolled, h.Delete)
 			userPriv.DELETE("/:id", d.Can("users", "delete"), h.DeleteUserByID)
 
 			// Admin create user endpoint (with role selection)

@@ -1011,17 +1011,8 @@ func (h *Handler) ChangePassword(ctx *gin.Context) {
 		respondStepFailed(ctx, logID, logPrefix, "Service.GetUserByID", err)
 		return
 	}
-	accessToken, err := h.Tokens.Generate(user.ID, user.Name, user.Role, cutoff)
+	accessToken, refreshToken, err := h.reissueSession(ctx, reqCtx, &user, cutoff, logPrefix)
 	if err != nil {
-		respondStepFailed(ctx, logID, logPrefix, "GenerateJwt", err)
-		return
-	}
-	refreshToken, err := h.Tokens.GenerateRefresh(user.ID, user.Name, user.Role, cutoff)
-	if err != nil {
-		respondStepFailed(ctx, logID, logPrefix, "GenerateRefreshJwt", err)
-		return
-	}
-	if err := h.reissueSession(ctx, reqCtx, &user, accessToken, refreshToken, logPrefix); err != nil {
 		h.WriteAudit(ctx, domainaudit.AuditEvent{
 			Action:       domainaudit.ActionUpdate,
 			Resource:     "user_password",

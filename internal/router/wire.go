@@ -208,10 +208,15 @@ func Wire(cfg config.Config) (*Core, error) {
 		Audit:      auditSvc,
 		AppConfig:  appConfigSvc,
 		Deps: module.Deps{
-			Auth:          authMiddleware.AuthMiddleware(),
-			Can:           authMiddleware.PermissionMiddleware,
-			RequireAAL2:   middleware.RequireAAL(2),
-			RequireFresh:  middleware.RequireFresh(mfaFreshnessWindow),
+			Auth:         authMiddleware.AuthMiddleware(),
+			Can:          authMiddleware.PermissionMiddleware,
+			RequireAAL2:  middleware.RequireAAL(2),
+			RequireFresh: middleware.RequireFresh(mfaFreshnessWindow),
+			RequireStepUpIfEnrolled: middleware.RequireStepUpIfEnrolled(
+				cfg.MFA.Enabled,
+				mfaEnrollment{service: mfaService},
+				mfaFreshnessWindow,
+			),
 			RegisterLimit: registerRateLimit(cfg),
 			AuthLimit:     authRateLimit(cfg),
 			User: httpuser.New(userSvc, sessionSvc, loginLimiter, auditSvc, httpuser.Options{

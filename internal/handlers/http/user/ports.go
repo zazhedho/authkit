@@ -29,9 +29,11 @@ type Service interface {
 	GetUserByAuth(ctx context.Context, id string) (map[string]any, error)
 	GetAllUsers(ctx context.Context, actor domainauth.Actor, req dtoshared.ListRequest) ([]domainuser.Users, int64, error)
 	Update(ctx context.Context, actor domainauth.Actor, id string, req dtouser.Update) (domainuser.Users, error)
+	CheckUserRoleCoverage(ctx context.Context, actor domainauth.Actor, id string) error
 	// ChangePassword returns the token cut-off the caller issues new tokens after.
 	ChangePassword(ctx context.Context, id string, req dtouser.ChangePassword) (time.Time, error)
 	ResetPasswordByEmail(ctx context.Context, email, newPassword string) error
+	RevokeUserTokens(ctx context.Context, id string) error
 	Delete(ctx context.Context, actor domainauth.Actor, id string) error
 	VerifyPassword(ctx context.Context, id, password string) error
 	// ValidatePassword checks a new password against the strength rules.
@@ -78,6 +80,10 @@ type MFAService interface {
 	VerifyBackup(context.Context, string, string) error
 	RegenerateBackupCodes(context.Context, string) ([]string, error)
 	Disable(context.Context, string) error
+}
+
+type MFAResetter interface {
+	Reset(context.Context, string) error
 }
 
 // OTPService sends and verifies registration OTP codes.

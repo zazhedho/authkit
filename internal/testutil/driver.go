@@ -95,6 +95,11 @@ var answerRules = []answerRule{
 	{contains("count("), func(*Driver, []driver.NamedValue) fakeResult {
 		return fakeResult{cols: []string{"count"}, rows: [][]driver.Value{{int64(0)}}}
 	}},
+	{func(q string) bool {
+		return strings.Contains(q, `update "users"`) && strings.Contains(q, "returning")
+	}, func(*Driver, []driver.NamedValue) fakeResult {
+		return fakeResult{cols: []string{"tokens_valid_after"}, rows: [][]driver.Value{{time.Now()}}}
+	}},
 	{contains("select role, tokens_valid_after"), (*Driver).replyAuthState},
 	{contains("select role_id, role"), (*Driver).replyRoleOfUser},
 	{contains("from permissions p"), (*Driver).replyPermissions},
@@ -105,6 +110,7 @@ var answerRules = []answerRule{
 		return fakeResult{cols: []string{"id", "name", "created_at"}, rows: [][]driver.Value{{"role-" + name, name, time.Now()}}}
 	}},
 	{func(q string) bool { return strings.Contains(q, `from "users"`) && strings.Contains(q, "email") }, (*Driver).replyLoginUser},
+	{contains(`from "users"`), (*Driver).replyUserByID},
 }
 
 func (d *Driver) replyCredential(args []driver.NamedValue) fakeResult {
@@ -190,6 +196,17 @@ func (d *Driver) replyLoginUser(args []driver.NamedValue) fakeResult {
 		return fakeResult{}
 	}
 	u := d.users[id]
+	return fakeResult{
+		cols: []string{"id", "name", "email", "password", "role", "created_at"},
+		rows: [][]driver.Value{{u.ID, "Fake " + u.ID, u.Email, u.PasswordHash, u.Role, time.Now()}},
+	}
+}
+
+func (d *Driver) replyUserByID(args []driver.NamedValue) fakeResult {
+	u, ok := d.users[argStr(args, 0)]
+	if !ok {
+		return fakeResult{}
+	}
 	return fakeResult{
 		cols: []string{"id", "name", "email", "password", "role", "created_at"},
 		rows: [][]driver.Value{{u.ID, "Fake " + u.ID, u.Email, u.PasswordHash, u.Role, time.Now()}},

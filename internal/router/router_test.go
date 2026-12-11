@@ -376,6 +376,8 @@ func chainToken(name string) string {
 		return "aal"
 	case strings.Contains(name, "RequireFresh"):
 		return "fresh"
+	case strings.Contains(name, "RequireStepUpIfEnrolled"):
+		return "step_up"
 	case strings.Contains(strings.ToLower(name), "ratelimit"), strings.Contains(name, "(*limiter)"):
 		return "limit"
 	}

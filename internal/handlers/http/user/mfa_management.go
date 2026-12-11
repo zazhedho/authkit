@@ -176,6 +176,76 @@ func (h *Handler) RegenerateMFABackupCodes(ctx *gin.Context) {
 	ctx.JSON(http.StatusOK, gokit.Response(http.StatusOK, "success", logID, map[string][]string{"backup_codes": codes}))
 }
 
+func (h *Handler) ResetMFAByAdmin(ctx *gin.Context) {
+	logID := gokit.RequestID(ctx)
+	id, err := gokit.ValidateUUIDParam(ctx, logID)
+	if err != nil {
+		return
+	}
+	scope := domainauth.FromContext(ctx.Request.Context())
+	actorID := scope.ActorUserID()
+	if id == actorID {
+		ctx.AbortWithStatusJSON(http.StatusForbidden, gokit.Forbidden(logID, gokit.MsgAccessDenied))
+		return
+	}
+	if h.MFA == nil {
+		respondMFAResetUnavailable(ctx, logID)
+		return
+	}
+	resetter, ok := h.MFA.(MFAResetter)
+	if !ok {
+		respondMFAResetUnavailable(ctx, logID)
+		return
+	}
+	if err := h.Service.CheckUserRoleCoverage(ctx.Request.Context(), httpshared.ActorFrom(ctx.Request.Context()), id); err != nil {
+		respondUserMutationError(ctx, logID, err)
+		return
+	}
+	enabled, err := h.MFA.Enabled(ctx.Request.Context(), id)
+	if err != nil {
+		respondMFAResetUnavailable(ctx, logID)
+		return
+	}
+	if !enabled {
+		respondUserNotFound(ctx, logID)
+		return
+	}
+	if err := resetter.Reset(ctx.Request.Context(), id); err != nil {
+		h.writeMFAResetAudit(ctx, scope, id, domainaudit.StatusFailed, "MFA reset failed")
+		respondMFAResetUnavailable(ctx, logID)
+		return
+	}
+	h.emit(ctx.Request.Context(), domainuser.MFAReset, id)
+	if err := h.Service.RevokeUserTokens(ctx.Request.Context(), id); err != nil {
+		h.writeMFAResetAudit(ctx, scope, id, domainaudit.StatusFailed, "Token and session revocation failed")
+		respondMFAResetUnavailable(ctx, logID)
+		return
+	}
+	h.writeMFAResetAudit(ctx, scope, id, domainaudit.StatusSuccess, "")
+	ctx.JSON(http.StatusOK, gokit.Response(http.StatusOK, "success", logID, map[string]bool{"reset": true}))
+}
+
+func (h *Handler) writeMFAResetAudit(ctx *gin.Context, scope domainauth.Scope, targetID string, status, errorMessage string) {
+	h.WriteAudit(ctx, domainaudit.AuditEvent{
+		ActorUserID:  scope.ActorUserID(),
+		ActorRole:    scope.ActorRole(),
+		Action:       domainaudit.ActionUpdate,
+		Resource:     "mfa",
+		ResourceID:   targetID,
+		Status:       status,
+		Message:      "MFA reset by admin",
+		ErrorMessage: errorMessage,
+		AfterData: map[string]any{
+			"actor_user_id":  scope.ActorUserID(),
+			"target_user_id": targetID,
+		},
+	})
+}
+
+func respondMFAResetUnavailable(ctx *gin.Context, logID uuid.UUID) {
+	ctx.AbortWithStatusJSON(http.StatusServiceUnavailable, gokit.ErrorResponse(http.StatusServiceUnavailable, gokit.MsgSomethingWrong, logID, "Service is temporarily unavailable."))
+}
+
 func respondMFALocked(ctx *gin.Context, logID uuid.UUID, err error) bool {
 	var locked *domainmfa.LockedError
 	if !errors.As(err, &locked) {

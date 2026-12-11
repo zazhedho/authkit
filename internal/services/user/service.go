@@ -467,6 +467,20 @@ func (s *Service) GetUserForActor(ctx context.Context, actor domainauth.Actor, i
 	return user, nil
 }
 
+func (s *Service) CheckUserRoleCoverage(ctx context.Context, actor domainauth.Actor, id string) error {
+	if id == actor.UserID {
+		return domainuser.ErrAccessDenied
+	}
+	target, err := s.UserRepo.GetByID(ctx, id)
+	if err != nil {
+		return err
+	}
+	if err := hideSuperAdmin(actor, target); err != nil {
+		return err
+	}
+	return serviceshared.CheckRoleCoverage(ctx, s.PermissionRepo, actor, target.Role)
+}
+
 // Update applies the role rule to every target but the actor's own account. A
 // role, email or (with PhoneLogin) phone change voids tokens in the same write
 // and ends the sessions.
@@ -705,15 +719,27 @@ func (s *Service) ResetPasswordByEmail(ctx context.Context, email, newPassword s
 	if err != nil {
 		return err
 	}
-	if _, err = s.UserRepo.UpdateFieldsRevoking(ctx, data.ID, map[string]any{
+	return s.revokeUserTokens(ctx, data.ID, map[string]any{
 		"password": hashedPwd, "password_changed_at": time.Now(),
-	}); err != nil {
+	}, func() {
+		if s.Events != nil {
+			s.Events.Emit(ctx, domainuser.PasswordChanged, data.ID)
+		}
+	})
+}
+
+func (s *Service) RevokeUserTokens(ctx context.Context, id string) error {
+	return s.revokeUserTokens(ctx, id, nil, nil)
+}
+
+func (s *Service) revokeUserTokens(ctx context.Context, id string, fields map[string]any, afterCutoff func()) error {
+	if _, err := s.UserRepo.UpdateFieldsRevoking(ctx, id, fields); err != nil {
 		return err
 	}
-	if s.Events != nil {
-		s.Events.Emit(ctx, domainuser.PasswordChanged, data.ID)
+	if afterCutoff != nil {
+		afterCutoff()
 	}
-	return s.afterRevocation(ctx, data.ID)
+	return s.afterRevocation(ctx, id)
 }
 
 // Delete removes a user. The role rule applies to every target but the actor's

@@ -1,7 +1,7 @@
 # without Redis
 DELETE /api/permission/:id -> auth > can > permission.(*Handler).Delete-fm
 DELETE /api/role/:id -> auth > can > role.(*Handler).Delete-fm
-DELETE /api/user -> auth > user.(*Handler).Delete-fm
+DELETE /api/user -> auth > step_up > user.(*Handler).Delete-fm
 DELETE /api/user/:id -> auth > can > user.(*Handler).DeleteUserByID-fm
 GET /api/audit/:id -> auth > can > audit.(*Handler).GetByID-fm
 GET /api/audits -> auth > can > audit.(*Handler).GetAll-fm
@@ -40,14 +40,14 @@ PUT /api/config/:id -> auth > can > appconfig.(*Handler).Update-fm
 PUT /api/menu/:id -> auth > can > menu.(*Handler).Update-fm
 PUT /api/permission/:id -> auth > can > permission.(*Handler).Update-fm
 PUT /api/role/:id -> auth > can > role.(*Handler).Update-fm
-PUT /api/user -> auth > user.(*Handler).Update-fm
+PUT /api/user -> auth > step_up > user.(*Handler).Update-fm
 PUT /api/user/:id -> auth > can > user.(*Handler).UpdateUserByID-fm
-PUT /api/user/change/password -> auth > limit > user.(*Handler).ChangePassword-fm
+PUT /api/user/change/password -> auth > limit > step_up > user.(*Handler).ChangePassword-fm
 
 # with Redis
 DELETE /api/permission/:id -> auth > can > permission.(*Handler).Delete-fm
 DELETE /api/role/:id -> auth > can > role.(*Handler).Delete-fm
-DELETE /api/user -> auth > user.(*Handler).Delete-fm
+DELETE /api/user -> auth > step_up > user.(*Handler).Delete-fm
 DELETE /api/user/:id -> auth > can > user.(*Handler).DeleteUserByID-fm
 DELETE /api/user/mfa/totp -> auth > aal > fresh > user.(*Handler).DisableMFA-fm
 DELETE /api/user/session/:session_id -> auth > session.(*Handler).RevokeSession-fm
@@ -75,6 +75,7 @@ POST /api/role -> auth > can > role.(*Handler).Create-fm
 POST /api/role/:id/permissions -> auth > can > role.(*Handler).AssignPermissions-fm
 POST /api/user -> auth > can > user.(*Handler).AdminCreateUser-fm
 POST /api/user/:id/impersonate -> auth > can > user.(*Handler).ImpersonateUser-fm
+POST /api/user/:id/mfa/reset -> auth > can > user.(*Handler).ResetMFAByAdmin-fm
 POST /api/user/forgot-password -> limit > user.(*Handler).ForgotPassword-fm
 POST /api/user/google/login -> limit > user.(*Handler).GoogleLogin-fm
 POST /api/user/login -> limit > user.(*Handler).Login-fm
@@ -95,6 +96,6 @@ PUT /api/config/:id -> auth > can > appconfig.(*Handler).Update-fm
 PUT /api/menu/:id -> auth > can > menu.(*Handler).Update-fm
 PUT /api/permission/:id -> auth > can > permission.(*Handler).Update-fm
 PUT /api/role/:id -> auth > can > role.(*Handler).Update-fm
-PUT /api/user -> auth > user.(*Handler).Update-fm
+PUT /api/user -> auth > step_up > user.(*Handler).Update-fm
 PUT /api/user/:id -> auth > can > user.(*Handler).UpdateUserByID-fm
-PUT /api/user/change/password -> auth > limit > user.(*Handler).ChangePassword-fm
+PUT /api/user/change/password -> auth > limit > step_up > user.(*Handler).ChangePassword-fm
