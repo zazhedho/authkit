@@ -22,7 +22,7 @@ import (
 
 var baseRoutes = []string{ // "METHOD path", relative to the "/api" group
 	"GET /api/user/register/status", "POST /api/user/register", "POST /api/user/register/otp/send",
-	"POST /api/user/login", "POST /api/user/google/login", "POST /api/user/refresh-token",
+	"POST /api/user/login", "POST /api/user/google/login", "POST /api/user/oidc/:provider/login", "POST /api/user/refresh-token",
 	"POST /api/user/forgot-password", "POST /api/user/reset-password", "POST /api/user/logout",
 	"POST /api/user/verify-email/send", "POST /api/user/verify-email",
 	"GET /api/user", "GET /api/user/:id", "POST /api/user/:id/impersonate",
@@ -36,7 +36,7 @@ var baseRoutes = []string{ // "METHOD path", relative to the "/api" group
 	"GET /api/menus/active", "GET /api/menus/me", "GET /api/menus", "GET /api/menu/:id", "PUT /api/menu/:id",
 	"GET /api/configs", "GET /api/config/:id", "PUT /api/config/:id",
 	"GET /api/audits", "GET /api/audit/:id",
-} // 42 routes
+} // 45 routes
 
 var sessionRoutes = []string{
 	"GET /api/user/sessions", "DELETE /api/user/session/:session_id", "POST /api/user/sessions/revoke-others",
@@ -133,6 +133,13 @@ func newMiniRedis(t *testing.T) (*miniredis.Miniredis, *redis.Client) {
 	return mr, client
 }
 
+func newUnconnectedRedis(t *testing.T) *redis.Client {
+	t.Helper()
+	client := redis.NewClient(&redis.Options{Addr: "127.0.0.1:0"})
+	t.Cleanup(func() { _ = client.Close() })
+	return client
+}
+
 func mountedEngine(t *testing.T, core *Core) *gin.Engine {
 	t.Helper()
 	engine := gin.New()
@@ -145,20 +152,20 @@ func mountedEngine(t *testing.T, core *Core) *gin.Engine {
 func TestMountRegistersExactlyBaseRoutesWithoutRedis(t *testing.T) {
 	core, _ := newCore(t, nil)
 	requireSameRoutes(t, registeredRoutes(mountedEngine(t, core)), baseRoutes)
-	if len(baseRoutes) != 44 {
-		t.Fatalf("baseRoutes has %d entries, want 44", len(baseRoutes))
+	if len(baseRoutes) != 45 {
+		t.Fatalf("baseRoutes has %d entries, want 45", len(baseRoutes))
 	}
 }
 
 func TestMountRegistersSessionRoutesWithRedis(t *testing.T) {
-	_, client := newMiniRedis(t)
+	client := newUnconnectedRedis(t)
 	core, _ := newCore(t, func(c *config.Config) { c.Redis = client })
 	requireSameRoutes(t, registeredRoutes(mountedEngine(t, core)), sortedCopy(baseRoutes, sessionRoutes))
 }
 
 func TestMountRegistersSessionRoutesWithRedisButNoMailer(t *testing.T) {
 	// Redis without Mailer still mounts sessions; OTP and reset stay inert.
-	_, client := newMiniRedis(t)
+	client := newUnconnectedRedis(t)
 	core, _ := newCore(t, func(c *config.Config) { c.Redis = client; c.Mailer = nil })
 	requireSameRoutes(t, registeredRoutes(mountedEngine(t, core)), sortedCopy(baseRoutes, sessionRoutes))
 }
@@ -424,7 +431,7 @@ func routeTable(t *testing.T, core *Core) string {
 
 func TestRouteTableIsPinned(t *testing.T) {
 	plain, _ := newCore(t, nil)
-	_, client := newMiniRedis(t)
+	client := newUnconnectedRedis(t)
 	withRedis, _ := newCore(t, func(c *config.Config) {
 		c.Redis = client
 		c.MFA = config.MFAConfig{Enabled: true, Issuer: "test", CurrentKeyID: "test", Keys: map[string]string{"test": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="}}

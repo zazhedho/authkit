@@ -29,6 +29,7 @@ POST /api/user/forgot-password -> limit > user.(*Handler).ForgotPassword-fm
 POST /api/user/google/login -> limit > user.(*Handler).GoogleLogin-fm
 POST /api/user/login -> limit > user.(*Handler).Login-fm
 POST /api/user/logout -> auth > user.(*Handler).Logout-fm
+POST /api/user/oidc/:provider/login -> limit > user.(*Handler).OIDCLogin-fm
 POST /api/user/refresh-token -> limit > user.(*Handler).RefreshToken-fm
 POST /api/user/register -> limit > user.(*Handler).Register-fm
 POST /api/user/register/otp/send -> limit > user.(*Handler).SendRegisterOTP-fm
@@ -84,6 +85,7 @@ POST /api/user/logout -> auth > user.(*Handler).Logout-fm
 POST /api/user/mfa/backup-codes/regenerate -> auth > aal > fresh > user.(*Handler).RegenerateMFABackupCodes-fm
 POST /api/user/mfa/totp/confirm -> auth > fresh > user.(*Handler).ConfirmMFA-fm
 POST /api/user/mfa/totp/setup -> auth > fresh > user.(*Handler).SetupMFA-fm
+POST /api/user/oidc/:provider/login -> limit > user.(*Handler).OIDCLogin-fm
 POST /api/user/refresh-token -> limit > user.(*Handler).RefreshToken-fm
 POST /api/user/register -> limit > user.(*Handler).Register-fm
 POST /api/user/register/otp/send -> limit > user.(*Handler).SendRegisterOTP-fm

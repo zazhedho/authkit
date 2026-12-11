@@ -1,6 +1,7 @@
 package config
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -42,6 +43,7 @@ func fromEnv(env *envReader) Config {
 		FailClosedLimiters: env.boolean("LIMITER_FAIL_CLOSED"),
 		PhoneLogin:         env.boolean("LOGIN_WITH_PHONE"),
 		GoogleClientIDs:    googleClientIDsFromEnv(env),
+		OIDC:               env.oidcProviders("OIDC_PROVIDERS"),
 		EmailAppName:       env.str("AUTH_EMAIL_APP_NAME"),
 		PermissionCacheTTL: env.duration("PERMISSION_CACHE_TTL", env.seconds("PERMISSION_CACHE_TTL_SECONDS")),
 	}
@@ -91,6 +93,24 @@ func fromEnv(env *envReader) Config {
 	cfg.Flags.EmailVerification = env.str("CONFIG_EMAIL_VERIFICATION")
 
 	return WithDefaults(cfg)
+}
+
+func (e *envReader) oidcProviders(key string) []OIDCProvider {
+	value, present := os.LookupEnv(key)
+	if !present {
+		return nil
+	}
+	raw := strings.TrimSpace(value)
+	if !strings.HasPrefix(raw, "[") {
+		e.errs = append(e.errs, fmt.Errorf("%s must be a JSON array", key))
+		return nil
+	}
+	var providers []OIDCProvider
+	if err := json.Unmarshal([]byte(raw), &providers); err != nil || providers == nil {
+		e.errs = append(e.errs, fmt.Errorf("%s must be a valid JSON array", key))
+		return nil
+	}
+	return providers
 }
 
 // envReader reads authkit's own variables and records the ones it cannot parse,

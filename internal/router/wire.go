@@ -20,6 +20,7 @@ import (
 	"github.com/zazhedho/authkit/internal/infrastructure/async"
 	cachepermission "github.com/zazhedho/authkit/internal/infrastructure/cache/permission"
 	inframfa "github.com/zazhedho/authkit/internal/infrastructure/mfa"
+	"github.com/zazhedho/authkit/internal/infrastructure/oidc"
 	"github.com/zazhedho/authkit/internal/infrastructure/ratelimit"
 	"github.com/zazhedho/authkit/internal/infrastructure/token"
 	repositoryappconfig "github.com/zazhedho/authkit/internal/repositories/appconfig"
@@ -187,7 +188,19 @@ func Wire(cfg config.Config) (*Core, error) {
 		ReservedUsernames: cfg.ReservedUsernames,
 		EmailVerification: emailChangeSender,
 	})
-	googleUserSvc := &googleLoginAdapter{Service: userSvc, clientIDs: cfg.GoogleClientIDs}
+	providers, err := config.ResolvedOIDCProviders(cfg)
+	if err != nil {
+		return nil, fmt.Errorf("authkit: OIDC providers: %w", err)
+	}
+	verifiers := make(map[string]*oidc.Verifier, len(providers))
+	for _, provider := range providers {
+		verifier, err := oidc.NewVerifier(oidcProviderForVerifier(provider), oidcHTTPClient())
+		if err != nil {
+			return nil, fmt.Errorf("authkit: OIDC provider %q: %w", provider.Name, err)
+		}
+		verifiers[provider.Name] = verifier
+	}
+	oidcUserSvc := &oidcLoginAdapter{Service: userSvc, verifiers: verifiers}
 
 	// One cache serves permission sets and auth states.
 	cache := cachepermission.New(cfg.Redis)
@@ -208,7 +221,7 @@ func Wire(cfg config.Config) (*Core, error) {
 		MFA:        mfaService,
 		Tokens:     tokens,
 		Middleware: authMiddleware,
-		Users:      googleUserSvc,
+		Users:      oidcUserSvc,
 		Async:      runner,
 		EventAsync: eventRunner,
 		Audit:      auditSvc,
@@ -225,7 +238,7 @@ func Wire(cfg config.Config) (*Core, error) {
 			),
 			RegisterLimit: registerRateLimit(cfg),
 			AuthLimit:     authRateLimit(cfg),
-			User: httpuser.New(googleUserSvc, sessionSvc, loginLimiter, auditSvc, httpuser.Options{
+			User: httpuser.New(oidcUserSvc, sessionSvc, loginLimiter, auditSvc, httpuser.Options{
 				MFA:                 loginMFA,
 				Events:              delivery,
 				BeforeRegister:      cfg.BeforeRegister,

@@ -17,7 +17,7 @@ type Service interface {
 	RegisterUser(ctx context.Context, req dtouser.Register) (domainuser.Users, error)
 	AdminCreateUser(ctx context.Context, actor domainauth.Actor, req dtouser.AdminCreateUser) (domainuser.Users, error)
 	LoginUser(ctx context.Context, req dtouser.Login, metadata dtouser.LoginMetadata) (string, error)
-	LoginWithGoogle(ctx context.Context, req dtouser.GoogleLogin, metadata dtouser.LoginMetadata, allowRegistration bool) (domainuser.Users, bool, error)
+	LoginWithOIDCToken(ctx context.Context, provider, idToken, nonce string, metadata dtouser.LoginMetadata, allowRegistration bool) (domainuser.Users, bool, error)
 	LogoutUser(ctx context.Context, token string) error
 	ImpersonateUser(ctx context.Context, actor domainauth.Actor, targetUserID, reason string, bind domainuser.ActorBinding) (string, error)
 	// StopImpersonation takes the iat_ms of the impersonation token being ended.

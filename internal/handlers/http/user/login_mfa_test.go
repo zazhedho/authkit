@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gin-gonic/gin"
+
 	domainaudit "github.com/zazhedho/authkit/internal/domain/audit"
 	domainmfa "github.com/zazhedho/authkit/internal/domain/mfa"
 	domainsession "github.com/zazhedho/authkit/internal/domain/session"
@@ -58,7 +60,7 @@ func TestLoginMFAFailuresCloseAndNonMFAProceeds(t *testing.T) {
 				h.SessionSvc = sessions
 				body := `{"identifier":"jane@example.com","password":"secret123"}`
 				if google {
-					body = `{"id_token":"dummy"}`
+					body = `{"id_token":"dummy","nonce":"n-1"}`
 				}
 				ctx, rec := newUserHandlerTestContext(t, http.MethodPost, "/login", body, nil)
 				if google {
@@ -152,22 +154,23 @@ func TestPasswordLoginRequiresMFA(t *testing.T) {
 	}
 }
 
-func TestGoogleLoginRequiresMFA(t *testing.T) {
+func TestOIDCLoginRequiresMFA(t *testing.T) {
 	h := newUserHandlerForTest()
 	m := &loginMFADouble{enabled: true}
 	h.MFA = m
 	audit := &mfaAudit{}
 	h.AuditWriter.Service = audit
 	issuedAt := time.Now().Add(-time.Minute).Truncate(time.Second)
-	h.Service.(*userServiceTestDouble).googleAuthTime = issuedAt
+	h.Service.(*userServiceTestDouble).oidcAuthTime = issuedAt
 	tokens := &countedLoginTokens{TokenIssuer: h.Tokens}
 	h.Tokens = tokens
 	sessions := &sessionServiceUserHandlerTestDouble{}
 	h.SessionSvc = sessions
 	events := &recordedEvents{}
 	h.Events = events
-	ctx, rec := newUserHandlerTestContext(t, http.MethodPost, "/google/login", `{"id_token":"dummy"}`, nil)
-	h.GoogleLogin(ctx)
+	ctx, rec := newUserHandlerTestContext(t, http.MethodPost, "/oidc/work-id/login", `{"id_token":"dummy","nonce":"n-1"}`, nil)
+	ctx.Params = gin.Params{{Key: "provider", Value: "work-id"}}
+	h.OIDCLogin(ctx)
 	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "mfa_required") || !strings.Contains(rec.Body.String(), "challenge") {
 		t.Fatalf("status=%d, want MFA challenge", rec.Code)
 	}
@@ -357,7 +360,7 @@ func TestLoginSessionAALDefaults(t *testing.T) {
 			h := newUserHandlerForTest()
 			sessions := &mfaSessionDouble{}
 			h.SessionSvc = sessions
-			ctx, rec := newUserHandlerTestContext(t, http.MethodPost, "/", `{"identifier":"jane@example.com","password":"secret123","id_token":"dummy"}`, nil)
+			ctx, rec := newUserHandlerTestContext(t, http.MethodPost, "/", `{"identifier":"jane@example.com","password":"secret123","id_token":"dummy","nonce":"n-1"}`, nil)
 			switch kind {
 			case "password":
 				h.Login(ctx)

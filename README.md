@@ -4,7 +4,7 @@ Users, JWT authentication, sessions, RBAC, menus, audit trails and runtime app c
 
 ## Features
 
-- Registration and login with email or phone and password, plus Google sign-in.
+- Registration and login with email or phone and password, plus OIDC sign-in.
 - HS256 JWT access and refresh tokens with rotation, logout and a token blacklist.
 - Optional registration OTP and password reset by e-mail (Redis and SMTP).
 - Per-IP and per-account login throttling, register and auth-route rate limits, and Redis-backed session management.
@@ -175,7 +175,7 @@ Send the access token as `Authorization: Bearer <token>`. Token responses carry 
 - **Register.** `POST /user/register` with `name`, `email`, `phone`, `password` (8 to 64 characters with a lowercase letter, an uppercase letter, a digit and a symbol) and `otp_code`. The user gets `Config.DefaultRole`. It is allowed while the `auth.public_registration_enabled` flag is on (the default); otherwise it answers 403. `GET /user/register/status` reports `enabled`, `otp_enabled` and `otp_cooldown`. A taken e-mail or phone answers `409`, which reveals that it exists; see Security notes.
 - **Registration OTP.** When the `auth.register_otp_enabled` flag is on, call `POST /user/register/otp/send` with `email` first; the 6 digit code is then required as `otp_code` on register. Needs Redis, a mailer and `OTP.Secret`; otherwise those routes answer 503.
 - **Login.** `POST /user/login` with `identifier` (e-mail or phone, or the older `email` field) and `password`; the route has the per-IP `AuthRate` limit. Failures are counted per client IP and identifier, and after `Login.Limit` failures within `Login.Window` that pair is blocked for `Login.BlockDuration` (429 with `Retry-After`). Failures are also counted per identifier across all clients, but there the answer is a backoff, not a lockout: past `Login.Limit` each further failure delays that identifier for twice as long (1 s, 2 s, 4 s, ... up to `Login.BlockDuration`), so five requests from anywhere cannot lock a victim out. Needs Redis for the counters; the per-IP limit needs it too.
-- **Google.** `POST /user/google/login` with `id_token`. Requires `GoogleClientIDs`, otherwise 503. A first-time Google user is registered only while public registration is on.
+- **OIDC.** `POST /user/oidc/:provider/login` with `id_token` and `nonce`. Configure providers with `Config.OIDC` or `OIDC_PROVIDERS`. A first-time user is registered only while public registration is on. `POST /user/google/login` remains an alias for provider `google`.
 - **Refresh.** `POST /user/refresh-token` with `refresh_token` issues a new pair and rotates. With Redis the session index is the one mechanism: the old token is claimed once, and a replay of a rotated token, or the loser of two concurrent rotations, revokes the whole session (its access tokens stop working too). Without Redis the blacklist claims each refresh token once.
 - **Logout.** `POST /user/logout` blacklists the presented access token and destroys its session. An optional JSON body `{"refresh_token": "..."}` also blacklists that refresh token (only when it belongs to the caller). A session that cannot be destroyed or a token that cannot be blacklisted is an error, not a silent success.
 - **Passwords.** `PUT /user/change/password` takes `current_password` and `new_password`. It has the per-IP `AuthRate` limit, and wrong current passwords are also counted per user (the `Login.Limit` pair rule, keyed by user). The new hash and the token cut-off are written in one statement, so every older token ends, and the response carries a fresh `access_token` and `refresh_token` (plus the `user`) issued after the cut-off. With Redis only the caller's session survives, re-issued with the new tokens. With the `auth.password_reset_email_enabled` flag on, `POST /user/forgot-password` with `email` mails a reset token (Redis, a mailer and `Reset.Secret` required). It always answers the same `200`, whether or not the e-mail is registered, throttled, deliverable or the flag is off; lookup, throttling and delivery run after the response on a bounded worker pool (work beyond its capacity is dropped and logged) and only log. `POST /user/reset-password` takes `token` and `new_password`: the password is validated first, the token is then consumed once, and the new password and the token cut-off are written in one statement and all sessions end. If the update fails the token is put back so the link can be retried. If `Reset.URLTemplate` is set, the mail links to it: `{token}` is replaced, otherwise `?token=` (or `&token=`) is appended.
@@ -190,7 +190,25 @@ Enable the boolean app-config key `auth.email_verification_enabled` (missing or 
 
 Choose `Verification.Method` with `VERIFICATION_METHOD`: `code` (default) uses `OTP.Secret`, `OTP.TTL`, `OTP.Cooldown`, `OTP.RateLimit`, `OTP.RateWindow` and `OTP.MaxAttempts`. `link` uses the corresponding `Reset.Secret`, `Reset.TTL`, `Reset.Cooldown`, `Reset.RateLimit` and `Reset.RateWindow` settings. Link mode requires `Verification.URL` (`VERIFICATION_URL`); `{token}` is replaced, or a `token` query parameter is appended. Secrets must contain at least 32 characters. The built-in Brevo mailer supports both methods. A custom OTP mailer must also implement `SendVerifyEmail(context.Context, string, string, string, time.Duration) error` for code mode; a custom reset mailer must implement `SendVerifyEmailLink(context.Context, string, string, string, string, time.Duration) error` for link mode.
 
-Set `Verification.RequireVerifiedEmail` or `REQUIRE_VERIFIED_EMAIL=true` to require verification for local password login while the app-config flag is enabled. Correct credentials for an unverified email return 403 with `email_not_verified`; wrong credentials keep the generic failure. This applies to email and enabled phone login. Google login marks the current email verified only when it matches the provider-verified email. Changing an email clears its verified timestamp, revokes existing tokens and ends sessions; when verification is enabled, a verification message is sent to the new address.
+Set `Verification.RequireVerifiedEmail` or `REQUIRE_VERIFIED_EMAIL=true` to require verification for local password login while the app-config flag is enabled. Correct credentials for an unverified email return 403 with `email_not_verified`; wrong credentials keep the generic failure. This applies to email and enabled phone login. OIDC login marks the current email verified only when it matches the provider-verified email. Changing an email clears its verified timestamp, revokes existing tokens and ends sessions; when verification is enabled, a verification message is sent to the new address.
+
+### OIDC login
+
+`Config.OIDC` is an allow-list. Each provider has a lowercase `Name`, exact HTTPS `Issuer`, one or more `ClientIDs`, optional `Algs`, and optional `HostedDomain`. Empty `Algs` defaults to `RS256`; supported algorithms are `RS256` and `ES256`.
+
+`OIDC_PROVIDERS` accepts a JSON array with lowercase keys:
+
+```json
+[{"name":"work-id","issuer":"https://id.example.test","client_ids":["client-a"],"algs":["RS256"],"hosted_domain":""}]
+```
+
+Invalid JSON or provider configuration fails startup. Generate a fresh nonce in the client login flow and send it with the ID token. The nonce is required and must match the token claim. The host application owns the authorization-code flow; authkit verifies the ID token.
+
+OIDC identities are stored in `user_credentials` as `type=oidc`, keyed by issuer and subject. Email is trusted only when the provider marks it verified. `GoogleClientIDs` or `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_IDS` adds the implicit `google` provider at `https://accounts.google.com` with `RS256`; do not combine those inputs with an explicit provider named `google`. The Google route accepts the same `{ "id_token": "...", "nonce": "..." }` body.
+
+An MFA-enrolled user receives `403 mfa_required` after OIDC login, without access tokens, refresh tokens or a session. Complete the challenge with `POST /user/login/mfa`.
+
+This is a breaking schema change: `users.google_subject` has been dropped. OIDC identities, including Google identities, use `user_credentials` instead.
 
 **Security notes:** When registration OTP is disabled, an address is not proven at sign-up. Enable registration OTP to prevent pre-registration squatting. The per-address attempt cap lets a third party exhaust the attempts for a pending code. The link method provides a recovery path. The cap expires after the configured code lifetime, measured from the first attempt.
 
@@ -293,7 +311,7 @@ Actions are `ActionCreate`, `ActionUpdate`, `ActionDelete`, `ActionAssign`, `Act
 
 | Config key (default) | Seeded value | Effect |
 |---|---|---|
-| `auth.public_registration_enabled` | `true` | Public registration and first-time Google sign-up |
+| `auth.public_registration_enabled` | `true` | Public registration and first-time OIDC sign-up |
 | `auth.register_otp_enabled` | `false` | Require an e-mailed OTP to register |
 | `auth.password_reset_email_enabled` | `false` | Password reset by e-mail |
 
@@ -339,7 +357,7 @@ Set `Config.Events` to an `authkit.EventSink` to receive authentication events a
 
 Delivery is best-effort and uses a bounded background runner separate from mail. Work is dropped and logged when it is full; sink failures do not fail requests. Call `Kit.Close` after stopping the HTTP server to wait for accepted work. Sink implementations should honor context cancellation. Events are not durable.
 
-Set `Config.BeforeRegister` to a function accepting a context and email to reject public registration, including Google sign-up; it does not apply to admin-created users. Returning an error or panicking denies the request; the error is not exposed to clients.
+Set `Config.BeforeRegister` to a function accepting a context and email to reject public registration, including OIDC sign-up; it does not apply to admin-created users. Returning an error or panicking denies the request; the error is not exposed to clients.
 
 ### Mailer
 
@@ -438,6 +456,7 @@ go run github.com/zazhedho/authkit/cmd/module-seed \
 | `POST /user/register/otp/send` | public, register rate limit |
 | `POST /user/login` | public, `AuthRate` |
 | `POST /user/google/login` | public, `AuthRate` |
+| `POST /user/oidc/:provider/login` | public, `AuthRate` |
 | `POST /user/refresh-token` | public, `AuthRate` |
 | `POST /user/forgot-password` | public, `AuthRate` |
 | `POST /user/reset-password` | public, `AuthRate` |
@@ -491,7 +510,7 @@ Set `MFA.Issuer` (`MFA_ISSUER`) to the authenticator issuer; it defaults to `App
 
 ### Login with MFA
 
-When MFA is enabled and a user has a confirmed MFA credential, password and Google login return HTTP 403 with `mfa_required` and an `mfa_token` in the response data. No access token, refresh token, or session is created. Complete the challenge with `POST /user/login/mfa`.
+When MFA is enabled and a user has a confirmed MFA credential, password and OIDC login return HTTP 403 with `mfa_required` and an `mfa_token` in the response data. No access token, refresh token, or session is created. Complete the challenge with `POST /user/login/mfa`.
 
 ### Managing MFA
 
@@ -539,7 +558,8 @@ With MFA enabled, enrolled users need a fresh AAL 2 session for `PUT /user/chang
 | `PasswordPolicy.Checker` | none | HIBP | no |
 | `ReservedUsernames` | — | none | no |
 | `DefaultRole` | none | `viewer` | no (not `superadmin` or `admin`) |
-| `GoogleClientIDs` | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_IDS` (comma list) | none (Google login off) | no |
+| `OIDC` | `OIDC_PROVIDERS` (JSON array) | empty | no |
+| `GoogleClientIDs` | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_IDS` (comma list) | none (implicit Google provider off) | no |
 | `EmailAppName` | `AUTH_EMAIL_APP_NAME` | `AppName` | no |
 | `PermissionCacheTTL` | `PERMISSION_CACHE_TTL`, `PERMISSION_CACHE_TTL_SECONDS` | 300s | no |
 | `Login.Limit` | `LOGIN_ATTEMPT_LIMIT` | 5 (failures before a block or backoff starts) | no |
@@ -578,7 +598,7 @@ Password policy boolean switches and `MaxRepeatedDigits` are pointers: nil uses 
 Read these before exposing the routes.
 
 - **Trusted proxies and client IP.** The per-IP limits (login, register, `AuthRate`), the per-client login counter, the audit trail's `ip_address` and the request log all use gin's `c.ClientIP()`. gin trusts every proxy by default and then believes `X-Forwarded-For` and `X-Real-IP`, so any client can pick its own IP: it dodges the limiters and forges audit IPs. Call `engine.SetTrustedProxies(nil)` when clients connect directly, or pass the CIDRs of your reverse proxies.
-- **Rate limiting fails open by default.** If Redis is unreachable, the IP limiters let the request through and the login counters do not count failures; both only log. Set `FailClosedLimiters` to answer 503 instead (this includes a failed failure count). Without Redis there is no limiting at all. `AuthRate` covers login, google login, refresh, forgot and reset password and change-password, per IP. Password reset and OTP requests return an error response instead of skipping their throttling. Permission-cache errors fall back to the database. Redis Cluster: limiter and permission-cache keys carry a hash tag so multi-key operations stay in one slot, and the permission cache is cleared on every master.
+- **Rate limiting fails open by default.** If Redis is unreachable, the IP limiters let the request through and the login counters do not count failures; both only log. Set `FailClosedLimiters` to answer 503 instead (this includes a failed failure count). Without Redis there is no limiting at all. `AuthRate` covers login, OIDC login, the Google alias, refresh, forgot and reset password and change-password, per IP. Password reset and OTP requests return an error response instead of skipping their throttling. Permission-cache errors fall back to the database. Redis Cluster: limiter and permission-cache keys carry a hash tag so multi-key operations stay in one slot, and the permission cache is cleared on every master.
 - **`limit=-1` and page size.** Every list caps the page size at 100. Only the small reference lists a UI loads whole, `GET /roles`, `/permissions` and `/menus`, accept `limit=-1`, which returns every matching row. On `/users`, `/configs` and `/audits`, `-1` and any limit above 100 are clamped to 100, and the response `limit` field reports the page size actually applied. The routes still need their `:list` permission.
 - **CORS.** authkit sets no CORS headers. Configure CORS in your application and allow only your own origins. If you use gokit's `gokit.CORS()` helper, note that it answers `Access-Control-Allow-Origin: *` and allows only `GET, POST, PUT, DELETE`.
 - **Permission-subset role rule.** An actor may update, delete or impersonate a user, or assign a role, only when every permission of the target's role (or of the assigned role) is also held by the actor; `roles:assign_permissions` can only grant permissions the actor holds and only on a role the actor covers (the call replaces the whole set). A superadmin is above everything. Nobody changes their own role, and the last superadmin can never be deleted or demoted. Deleting a user ends their tokens and sessions. A non-superadmin gets `404` for a superadmin on every route, so such an account is not revealed. The last-superadmin check and the write happen in one transaction under a row lock. A self-service change of email or phone needs the current password; an admin changing someone's email clears `email_verified_at`. A role that users still hold cannot be deleted, and a permission that a role holds cannot change its resource or action. Impersonation needs a `reason`, which is audited together with the start and stop events (those audit writes are strict: a failed write fails the request).
@@ -587,7 +607,7 @@ Read these before exposing the routes.
 - **OTP and reset secrets.** Registration OTPs (6 digits) are stored in Redis as `HMAC-SHA256(OTP.Secret, "register" + email + code)` and reset tokens as `sha256(token + Reset.Secret)`, so the secrets are what keep a leaked Redis from being brute-forced. Both must be at least 32 characters (`Validate` rejects shorter ones, even when unused) and are required when Redis and the matching mailer are set. Use long random values, distinct from `JWTKey`, outside the repository. Changing one invalidates pending codes or tokens. Wrong OTP guesses are capped by `OTP.MaxAttempts` and the count carries over resends until its window ends.
 - **Account enumeration.** `POST /user/register/otp/send` and `POST /user/forgot-password` always answer the same `200`; the work happens after the response. Login answers the same `400` for an unknown user and a wrong password and spends the same hashing time (a short legacy password gets the same answer, not a validation error). Registration is not closed: a taken e-mail or phone answers `409 email or phone already exists`, which still tells a caller the address exists, although it does not say which field and a taken and a free address cost the same time (the password is hashed before the duplicate check). Only the OTP flow, which answers before it checks, hides existence completely; enable it (`auth.register_otp_enabled`) if enumeration matters. Passwords are bcrypt cost 12 everywhere (older hashes are upgraded on login) and may be at most 72 bytes.
 - **Phone numbers are unverified.** Login by phone is off unless `PhoneLogin` is set, because nothing proves a user owns the number they registered. Treat `phone` as contact data, not as an identity.
-- **Google sign-in.** ID tokens are verified offline against Google's cached keys (`iss`, `aud`, `exp`, RS256). Linked identities are stored in `user_credentials` by `issuer|sub` and can sign in when the current email is unverified. First-time linking and registration require a nonempty, provider-verified email. A user can link one subject per issuer. Linking an existing account whose email was never verified replaces its password with a random one and voids its tokens in the same statement, and ends its sessions.
+- **OIDC sign-in.** ID tokens are verified against cached provider keys (`iss`, `aud`, `azp`, `exp`, `nbf`, `iat`, and nonce), using only configured signing algorithms. Linked identities are stored in `user_credentials` by issuer and subject and can sign in when the current email is unverified. First-time linking and registration require a nonempty, provider-verified email. A user can link one subject per issuer. Linking an existing account whose email was never verified replaces its password with a random one and voids its tokens in the same statement, and ends its sessions.
 - **`DefaultRole`.** It is what public registrations receive. It cannot be `superadmin` or `admin`, and registration fails if the role does not exist.
 - **Redis keys are not namespaced.** Use a separate Redis database, or an ACL key prefix, per application. Sharing one shares the limiter counters and the OTP and reset throttling, and one application's permission-cache invalidation evicts the others'. There is no `KeyPrefix` option.
 - **Stored tokens.** Blacklisted tokens and Redis session tokens are stored as their sha256, never as issued; session records hold hashes only.
@@ -623,7 +643,7 @@ internal/
   repositories/<module>/        database access
   handlers/http/<module>/       gin handlers, ports.go
   handlers/http/middleware/     Auth, Can, LoadPermissions, Role, RequestLogger
-  infrastructure/               async, cache/permission, googleid, mailer, ratelimit, token
+  infrastructure/               async, cache/permission, mailer, oidc, ratelimit, token
   moduleseed/                   `cmd/module-seed` logic
   testutil/                     test helpers
 ```

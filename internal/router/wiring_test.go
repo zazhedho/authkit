@@ -555,15 +555,15 @@ func waitForResets(t *testing.T, m *recordingMailer, want int) {
 
 func TestNewWiresServiceSettings(t *testing.T) {
 	kit, _ := newCore(t, wiringConfig(nil))
-	svc, ok := kit.Users.(*googleLoginAdapter)
+	svc, ok := kit.Users.(*oidcLoginAdapter)
 	if !ok {
 		t.Fatalf("Users() is %T", kit.Users)
 	}
 	if svc.DefaultRole != "guest-x" {
 		t.Errorf("DefaultRole = %q", svc.DefaultRole)
 	}
-	if len(svc.clientIDs) != 2 || svc.clientIDs[0] != "client-1.example.test" {
-		t.Errorf("GoogleClientIDs = %v", svc.clientIDs)
+	if _, ok := svc.verifiers["google"]; !ok {
+		t.Errorf("implicit Google verifier missing: %v", svc.verifiers)
 	}
 }
 
@@ -685,7 +685,7 @@ func TestAuthRequiresARedisSessionForLoginTokens(t *testing.T) {
 }
 
 func TestAuthRoutesShareAPerIPLimit(t *testing.T) {
-	for _, route := range []string{"/api/user/google/login", "/api/user/refresh-token", "/api/user/forgot-password", "/api/user/reset-password"} {
+	for _, route := range []string{"/api/user/google/login", "/api/user/oidc/work-id/login", "/api/user/refresh-token", "/api/user/forgot-password", "/api/user/reset-password"} {
 		_, c := newMiniRedis(t)
 		k, _ := newCore(t, func(cfg *config.Config) {
 			cfg.Redis = c
@@ -718,12 +718,12 @@ func TestMountServesPublicAndProtectedRoutes(t *testing.T) {
 	if code := do(engine, http.MethodGet, "/api/users", "").Code; code != http.StatusUnauthorized {
 		t.Fatalf("protected route: got %d, want 401", code)
 	}
-	if got := len(registeredRoutes(engine)); got != 44 {
-		t.Fatalf("%d routes without Redis, want 44", got)
+	if got := len(registeredRoutes(engine)); got != 45 {
+		t.Fatalf("%d routes without Redis, want 45", got)
 	}
-	_, client := newMiniRedis(t)
+	client := newUnconnectedRedis(t)
 	withRedis, _ := newCore(t, func(c *config.Config) { c.Redis = client })
-	if got := len(registeredRoutes(mountedEngine(t, withRedis))); got != 47 {
-		t.Fatalf("%d routes with Redis, want 47", got)
+	if got := len(registeredRoutes(mountedEngine(t, withRedis))); got != 48 {
+		t.Fatalf("%d routes with Redis, want 48", got)
 	}
 }

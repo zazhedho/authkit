@@ -65,6 +65,14 @@ type VerificationConfig struct {
 	RequireVerifiedEmail bool
 }
 
+type OIDCProvider struct {
+	Name         string   `json:"name"`
+	Issuer       string   `json:"issuer"`
+	ClientIDs    []string `json:"client_ids"`
+	Algs         []string `json:"algs"`
+	HostedDomain string   `json:"hosted_domain"`
+}
+
 // LoginLimit configures login attempt limiting.
 type LoginLimit struct {
 	Limit         int
@@ -120,12 +128,13 @@ type Config struct {
 	PhoneLogin         bool
 	DefaultRole        string // default "viewer"
 	GoogleClientIDs    []string
+	OIDC               []OIDCProvider
 	EmailAppName       string        // default: AppName
 	PermissionCacheTTL time.Duration // default 300s
 	Login              LoginLimit
 	Register           RateLimit
 	// AuthRate is the per-IP limit on the unauthenticated auth routes that have
-	// no limiter of their own: google login, refresh, forgot and reset password,
+	// no limiter of their own: OIDC login, refresh, forgot and reset password,
 	// and the authenticated change-password. Default 30 per minute.
 	AuthRate     RateLimit
 	OTP          OTPConfig

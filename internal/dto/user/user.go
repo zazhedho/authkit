@@ -39,8 +39,9 @@ type LoginMetadata struct {
 	RequireVerifiedEmail func() (bool, error)
 }
 
-type GoogleLogin struct {
+type OIDCLogin struct {
 	IDToken string `json:"id_token" binding:"required"`
+	Nonce   string `json:"nonce" binding:"required"`
 }
 
 type Update struct {

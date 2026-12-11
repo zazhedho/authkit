@@ -133,6 +133,7 @@ type Config alias struct
 	field PhoneLogin bool
 	field DefaultRole string
 	field GoogleClientIDs []string
+	field OIDC []OIDCProvider
 	field EmailAppName string
 	field PermissionCacheTTL time.Duration
 	field Login LoginLimit
@@ -205,6 +206,17 @@ func New(cfg Config) (*Kit, error)
 func NewAuditWriter(service AuditService, scope string) AuditWriter
 func NewBrevoMailer(cfg BrevoConfig) (Mailer, error)
 func NewScope(userID string, username string, role string, permissions []string) Scope
+type OIDCProvider alias struct
+	field Name string
+	tag Name json:"name"
+	field Issuer string
+	tag Issuer json:"issuer"
+	field ClientIDs []string
+	tag ClientIDs json:"client_ids"
+	field Algs []string
+	tag Algs json:"algs"
+	field HostedDomain string
+	tag HostedDomain json:"hosted_domain"
 type OTPConfig alias struct
 	field TTL time.Duration
 	field MaxAttempts int

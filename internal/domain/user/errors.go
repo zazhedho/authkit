@@ -11,6 +11,8 @@ var (
 
 var (
 	ErrOIDCNotConfigured          = errors.New("OIDC login is not configured")
+	ErrOIDCUnavailable            = errors.New("OIDC provider is unavailable")
+	ErrOIDCProviderUnknown        = errors.New("OIDC provider is unknown")
 	ErrOIDCTokenInvalid           = errors.New("invalid OIDC token")
 	ErrOIDCEmailMissing           = errors.New("OIDC account email is not available")
 	ErrOIDCEmailUnverified        = errors.New("OIDC account email is not verified")
