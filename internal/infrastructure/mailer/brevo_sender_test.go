@@ -70,6 +70,38 @@ func TestBuildMailerMessagesEscapeHTMLAndIncludeFallbackMinutes(t *testing.T) {
 	}
 }
 
+func TestSecurityNoticeMessagesIncludeEventTimeAndSafetyGuidance(t *testing.T) {
+	now := time.Date(2026, 12, 11, 3, 4, 5, 0, time.UTC)
+	for event, action := range map[string]string{
+		"mfa_enabled":              "MFA was enabled",
+		"mfa_disabled":             "MFA was disabled",
+		"mfa_reset":                "MFA was reset by an administrator",
+		"backup_code_used":         "A backup code was used",
+		"backup_codes_regenerated": "Backup codes were regenerated",
+	} {
+		message, err := buildSecurityNoticeMessage("from@example.test", "to@example.test", "AuthKit", event, now)
+		if err != nil {
+			t.Fatalf("build %s notice: %v", event, err)
+		}
+		for _, want := range []string{
+			"AuthKit",
+			action,
+			now.Format(time.RFC3339),
+			"if this was not you, change your password and contact an administrator",
+		} {
+			if !strings.Contains(string(message), want) {
+				t.Errorf("%s notice lacks %q: %s", event, want, message)
+			}
+		}
+		if strings.Contains(string(message), "123456") || strings.Contains(string(message), "backup-code-secret") {
+			t.Errorf("%s notice contains code material: %s", event, message)
+		}
+	}
+	if _, err := buildSecurityNoticeMessage("from@example.test", "to@example.test", "AuthKit", "unknown", now); err == nil {
+		t.Fatal("unknown security notice event must fail")
+	}
+}
+
 func TestBuildOTPMessageStatesConfiguredTTL(t *testing.T) {
 	msg := string(buildOTPMessage("from@example.com", "to@example.com", "Subject", "App", "123456", 10*time.Minute))
 	if strings.Count(msg, "expires in 10 minutes") != 2 || strings.Contains(msg, "5 minutes") {

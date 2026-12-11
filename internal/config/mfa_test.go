@@ -1,11 +1,18 @@
 package config
 
 import (
+	"context"
 	"encoding/base64"
 	"reflect"
 	"strings"
 	"testing"
 )
+
+type securityNoticeMailerTestDouble struct{ mailerTestDouble }
+
+func (securityNoticeMailerTestDouble) SendSecurityNotice(context.Context, string, string, string) error {
+	return nil
+}
 
 func mfaField(t *testing.T, c *Config) reflect.Value {
 	t.Helper()
@@ -35,19 +42,21 @@ func TestMFAEnvironment(t *testing.T) {
 func TestMFAValidation(t *testing.T) {
 	key := base64.StdEncoding.EncodeToString([]byte(strings.Repeat("a", 32)))
 	cases := []struct {
-		name                       string
-		keys                       map[string]string
-		current                    string
-		noRedis, noMailer, wantErr bool
+		name                                string
+		keys                                map[string]string
+		current                             string
+		noRedis, noMailer, noSecurityMailer bool
+		wantErr                             bool
 	}{
-		{"valid", map[string]string{"one": key}, "one", false, false, false},
-		{"missing keys", nil, "one", false, false, true},
-		{"short key", map[string]string{"one": base64.StdEncoding.EncodeToString([]byte("short"))}, "one", false, false, true},
-		{"bad base64", map[string]string{"one": "sensitive!"}, "one", false, false, true},
-		{"current id missing", map[string]string{"one": key}, "two", false, false, true},
-		{"duplicate key bytes", map[string]string{"one": key, "two": key}, "one", false, false, true},
-		{"no Redis", map[string]string{"one": key}, "one", true, false, true},
-		{"no mailer", map[string]string{"one": key}, "one", false, true, true},
+		{"valid", map[string]string{"one": key}, "one", false, false, false, false},
+		{"missing keys", nil, "one", false, false, false, true},
+		{"short key", map[string]string{"one": base64.StdEncoding.EncodeToString([]byte("short"))}, "one", false, false, false, true},
+		{"bad base64", map[string]string{"one": "sensitive!"}, "one", false, false, false, true},
+		{"current id missing", map[string]string{"one": key}, "two", false, false, false, true},
+		{"duplicate key bytes", map[string]string{"one": key, "two": key}, "one", false, false, false, true},
+		{"no Redis", map[string]string{"one": key}, "one", true, false, false, true},
+		{"no mailer", map[string]string{"one": key}, "one", false, true, false, true},
+		{"mailer without security notices", map[string]string{"one": key}, "one", false, false, true, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -61,10 +70,15 @@ func TestMFAValidation(t *testing.T) {
 			}
 			if tc.noMailer {
 				c.Mailer = nil
+			} else if !tc.noSecurityMailer {
+				c.Mailer = securityNoticeMailerTestDouble{}
 			}
 			err := c.Validate()
 			if (err != nil) != tc.wantErr {
 				t.Fatalf("Validate error = %v", err)
+			}
+			if tc.name == "mailer without security notices" && (err == nil || !strings.Contains(err.Error(), "SecurityNoticeMailer")) {
+				t.Fatalf("Validate error = %v, want a SecurityNoticeMailer requirement", err)
 			}
 			if err != nil && (strings.Contains(err.Error(), key) || strings.Contains(err.Error(), "sensitive!")) {
 				t.Fatal("error leaked key")

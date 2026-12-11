@@ -258,6 +258,13 @@ type Scope alias struct
 	method (T) ActorUserID() string
 	method (T) Has(resource string, action string) bool
 func ScopeFrom(ctx context.Context) Scope
+const SecurityNoticeBackupCodeUsed untyped string = "backup_code_used"
+const SecurityNoticeBackupCodesRegenerated untyped string = "backup_codes_regenerated"
+const SecurityNoticeMFADisabled untyped string = "mfa_disabled"
+const SecurityNoticeMFAEnabled untyped string = "mfa_enabled"
+const SecurityNoticeMFAReset untyped string = "mfa_reset"
+type SecurityNoticeMailer alias interface
+	method SendSecurityNotice(context.Context, string, string, string) error
 const StatusFailed untyped string = "failed"
 const StatusSuccess untyped string = "success"
 type UpdateAppConfig alias struct

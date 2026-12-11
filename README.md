@@ -495,7 +495,9 @@ When MFA is enabled and a user has a confirmed MFA credential, password and Goog
 
 ### Managing MFA
 
-Authenticated users can set up TOTP, confirm it to receive backup codes once, check whether MFA is enabled, regenerate backup codes with a fresh TOTP code, or disable MFA with their current password and a fresh AAL 2 proof. MFA notifications by email are not available yet.
+Authenticated users can set up TOTP, confirm it to receive backup codes once, check whether MFA is enabled, regenerate backup codes with a fresh TOTP code, or disable MFA with their current password and a fresh AAL 2 proof.
+
+When MFA is enabled, the configured `Mailer` must implement `authkit.SecurityNoticeMailer`. AuthKit sends notices for MFA enable, disable, administrator reset, backup-code use, and backup-code regeneration through its bounded asynchronous mail runner. Delivery failures are logged without failing the MFA operation. Notices include the application name, action, and time; they never include authentication codes or secrets.
 
 ### Step-up
 

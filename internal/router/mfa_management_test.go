@@ -28,10 +28,15 @@ import (
 )
 
 func configuredMFACore(t *testing.T) (*Core, *testutil.Driver, *redis.Client) {
+	return configuredMFACoreWithMailer(t, nil)
+}
+
+func configuredMFACoreWithMailer(t *testing.T, mailer config.Mailer) (*Core, *testutil.Driver, *redis.Client) {
 	t.Helper()
 	_, client := newMiniRedis(t)
 	core, driver := newCore(t, func(c *config.Config) {
 		c.Redis = client
+		c.Mailer = mailer
 		c.MFA = config.MFAConfig{Enabled: true, Issuer: "AuthKit", CurrentKeyID: "test", Keys: map[string]string{"test": base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{1}, 32))}}
 	})
 	return core, driver, client
@@ -93,7 +98,8 @@ func TestImpersonationCannotDisableMFA(t *testing.T) {
 }
 
 func TestMFASetupConfirmLoginAndAAL2Disable(t *testing.T) {
-	core, driver, redisClient := configuredMFACore(t)
+	mailer := &capturingSecurityNoticeMailer{}
+	core, driver, redisClient := configuredMFACoreWithMailer(t, mailer)
 	const userID = "mfa-user"
 	const email = "mfa@example.test"
 	const password = "Passw0rd!x"
@@ -108,6 +114,7 @@ func TestMFASetupConfirmLoginAndAAL2Disable(t *testing.T) {
 		Repository: &managementCredentialStore{items: map[string]domaincredential.Credential{}},
 		KeyRing:    ring, TOTP: mfaCrypto{}, BackupCodes: mfaCrypto{}, Issuer: "AuthKit",
 		Clock:           func() time.Time { return serviceNow },
+		Notifier:        mfaNotifier{users: &securityNoticeUsers{user: domainuser.Users{ID: userID, Email: email}}, mailer: mailer, appName: "AuthKit", runner: core.Async},
 		ChallengeTokens: mfaChallengeTokens{core.Tokens},
 		ChallengeStore:  repositorymfatoken.NewRepository(redisClient),
 		ChallengeUsers:  managementChallengeUsers{},
@@ -174,10 +181,14 @@ func TestMFASetupConfirmLoginAndAAL2Disable(t *testing.T) {
 	if err := json.Unmarshal(confirm.Body.Bytes(), &confirmResponse); err != nil || len(confirmResponse.Data.BackupCodes) != 10 {
 		t.Fatalf("backup codes missing: %v", err)
 	}
+	assertMFANotices(t, core, mailer, "mfa_enabled")
 
 	blockedDisable := request(http.MethodDelete, "/api/user/mfa/totp", `{"password":"`+password+`","code":"000000"}`, initial.Data.AccessToken)
 	if blockedDisable.Code != http.StatusForbidden {
 		t.Fatalf("AAL 1 disable status=%d, want 403", blockedDisable.Code)
+	}
+	if notices := mailer.notices(); len(notices) != 1 {
+		t.Fatalf("failed disable added a notice: %#v", notices)
 	}
 
 	challengeResponse := request(http.MethodPost, "/api/user/login", `{"identifier":"`+email+`","password":"`+password+`"}`, "")
@@ -213,6 +224,7 @@ func TestMFASetupConfirmLoginAndAAL2Disable(t *testing.T) {
 	if disabled.Code != http.StatusOK {
 		t.Fatalf("AAL 2 disable status=%d body=%s", disabled.Code, disabled.Body.String())
 	}
+	assertMFANotices(t, core, mailer, "mfa_enabled", "mfa_disabled")
 	status := request(http.MethodGet, "/api/user/mfa", "", aal2.Data.AccessToken)
 	var statusResponse struct {
 		Data struct {
@@ -221,6 +233,22 @@ func TestMFASetupConfirmLoginAndAAL2Disable(t *testing.T) {
 	}
 	if status.Code != http.StatusOK || json.Unmarshal(status.Body.Bytes(), &statusResponse) != nil || statusResponse.Data.Enabled {
 		t.Fatalf("session after disable status=%d body=%s", status.Code, status.Body.String())
+	}
+}
+
+func assertMFANotices(t *testing.T, core *Core, mailer *capturingSecurityNoticeMailer, events ...string) {
+	t.Helper()
+	if err := core.Async.Wait(t.Context()); err != nil {
+		t.Fatalf("wait for MFA notices: %v", err)
+	}
+	calls := mailer.notices()
+	if len(calls) != len(events) {
+		t.Fatalf("MFA notice count = %d, want %d: %#v", len(calls), len(events), calls)
+	}
+	for i, event := range events {
+		if calls[i] != (securityNoticeCall{to: "mfa@example.test", appName: "AuthKit", event: event}) {
+			t.Errorf("MFA notice %d = %#v, want %q to the user's email", i, calls[i], event)
+		}
 	}
 }
 

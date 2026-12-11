@@ -82,6 +82,7 @@ func Wire(cfg config.Config) (*Core, error) {
 		return nil, fmt.Errorf("authkit: tokens: %w", err)
 	}
 
+	runner := async.New(asyncLimit, asyncTimeout)
 	var mfaService *servicemfa.Service
 	userRepo := repositoryuser.NewRepository(cfg.DB)
 	if cfg.MFA.Enabled {
@@ -100,7 +101,12 @@ func Wire(cfg config.Config) (*Core, error) {
 		if ringErr != nil {
 			return nil, errors.New("authkit: invalid MFA key ring")
 		}
-		mfaService, err = servicemfa.NewService(servicemfa.Dependencies{Repository: repositorycredential.NewRepository(cfg.DB), KeyRing: ring, TOTP: mfaCrypto{}, BackupCodes: mfaCrypto{}, Issuer: cfg.MFA.Issuer, Clock: time.Now, Notifier: mfaNotifier{}, NotFound: gorm.ErrRecordNotFound, ChallengeTokens: mfaChallengeTokens{tokens}, ChallengeStore: repositorymfatoken.NewRepository(cfg.Redis), ChallengeUsers: mfaChallengeUsers{userRepo}})
+		noticeMailer, _ := cfg.Mailer.(servicemfa.SecurityNoticeMailer)
+		appName := cfg.EmailAppName
+		if appName == "" {
+			appName = cfg.AppName
+		}
+		mfaService, err = servicemfa.NewService(servicemfa.Dependencies{Repository: repositorycredential.NewRepository(cfg.DB), KeyRing: ring, TOTP: mfaCrypto{}, BackupCodes: mfaCrypto{}, Issuer: cfg.MFA.Issuer, Clock: time.Now, Notifier: mfaNotifier{users: userRepo, mailer: noticeMailer, appName: appName, runner: runner}, NotFound: gorm.ErrRecordNotFound, ChallengeTokens: mfaChallengeTokens{tokens}, ChallengeStore: repositorymfatoken.NewRepository(cfg.Redis), ChallengeUsers: mfaChallengeUsers{userRepo}})
 		if err != nil {
 			return nil, fmt.Errorf("authkit: MFA service: %w", err)
 		}
@@ -119,7 +125,6 @@ func Wire(cfg config.Config) (*Core, error) {
 	auditSvc := AuditList{auditCore}
 	appConfigSvc := AppConfigList{appConfigCore}
 
-	runner := async.New(asyncLimit, asyncTimeout)
 	eventRunner := async.New(asyncLimit, asyncTimeout)
 	delivery := newEventDelivery(eventRunner, cfg.Events)
 

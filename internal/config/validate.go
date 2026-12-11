@@ -1,6 +1,7 @@
 package config
 
 import (
+	"context"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -63,6 +64,11 @@ func (c Config) Validate() error {
 		}
 		if OTPSender(c) == nil && ResetSender(c) == nil {
 			return errors.New("authkit: MFA requires a mailer")
+		}
+		if _, ok := c.Mailer.(interface {
+			SendSecurityNotice(context.Context, string, string, string) error
+		}); !ok {
+			return errors.New("authkit: MFA requires a Mailer that implements SecurityNoticeMailer")
 		}
 		if len(c.MFA.Keys) == 0 {
 			return errors.New("authkit: MFA.Keys is required")

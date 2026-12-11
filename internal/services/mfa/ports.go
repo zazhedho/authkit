@@ -7,6 +7,18 @@ import (
 	domaincredential "github.com/zazhedho/authkit/internal/domain/credential"
 )
 
+const (
+	SecurityNoticeMFAEnabled             = "mfa_enabled"
+	SecurityNoticeMFADisabled            = "mfa_disabled"
+	SecurityNoticeMFAReset               = "mfa_reset"
+	SecurityNoticeBackupCodeUsed         = "backup_code_used"
+	SecurityNoticeBackupCodesRegenerated = "backup_codes_regenerated"
+)
+
+type SecurityNoticeMailer interface {
+	SendSecurityNotice(context.Context, string, string, string) error
+}
+
 type Repository interface {
 	GetByUserAndType(context.Context, string, string) (domaincredential.Credential, error)
 	Create(context.Context, *domaincredential.Credential) error

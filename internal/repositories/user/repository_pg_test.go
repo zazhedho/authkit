@@ -116,6 +116,50 @@ func TestUpdateFieldsRejectsUnknownColumnsAndCannotSetTheCutoff(t *testing.T) {
 	}
 }
 
+func TestPostgresDeleteRemovesOnlyTheDeletedUsersCredentials(t *testing.T) {
+	db := testutil.PostgresSchema(t, os.Getenv("AUTHKIT_TEST_DATABASE_URL"))
+	repo := NewRepository(db)
+	deletedUser := seedUser(t, db, uuid.NewString()+"@deleted.test", "viewer")
+	otherUser := seedUser(t, db, uuid.NewString()+"@other.test", "viewer")
+
+	credentials := []struct {
+		userID, kind, identifier string
+	}{
+		{deletedUser, "totp", ""},
+		{deletedUser, "oidc", "deleted-user-oidc"},
+		{otherUser, "totp", ""},
+	}
+	for _, credential := range credentials {
+		if err := db.Exec(`INSERT INTO user_credentials (id, user_id, type, identifier) VALUES (?, ?, ?, ?)`,
+			uuid.NewString(), credential.userID, credential.kind, credential.identifier).Error; err != nil {
+			t.Fatalf("seed credential: %v", err)
+		}
+	}
+
+	if err := repo.Delete(t.Context(), deletedUser); err != nil {
+		t.Fatalf("delete user: %v", err)
+	}
+
+	var softDeleted bool
+	if err := db.Raw(`SELECT deleted_at IS NOT NULL FROM users WHERE id = ?`, deletedUser).Scan(&softDeleted).Error; err != nil {
+		t.Fatalf("check soft delete: %v", err)
+	}
+	if !softDeleted {
+		t.Fatal("user was not soft-deleted")
+	}
+
+	var deletedCredentials, otherCredentials int64
+	if err := db.Raw(`SELECT count(*) FROM user_credentials WHERE user_id = ?`, deletedUser).Scan(&deletedCredentials).Error; err != nil {
+		t.Fatalf("count deleted user's credentials: %v", err)
+	}
+	if err := db.Raw(`SELECT count(*) FROM user_credentials WHERE user_id = ?`, otherUser).Scan(&otherCredentials).Error; err != nil {
+		t.Fatalf("count other user's credentials: %v", err)
+	}
+	if deletedCredentials != 0 || otherCredentials != 1 {
+		t.Fatalf("credentials after delete: deleted user=%d, other user=%d; want 0 and 1", deletedCredentials, otherCredentials)
+	}
+}
+
 // Deleting an ordinary user must not queue behind work on the superadmin rows.
 func TestOrdinaryDeleteDoesNotWaitForTheSuperAdminLock(t *testing.T) {
 	db := testutil.PostgresSchema(t, os.Getenv("AUTHKIT_TEST_DATABASE_URL"))

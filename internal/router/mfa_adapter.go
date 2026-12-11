@@ -5,10 +5,14 @@ import (
 	"errors"
 	"time"
 
+	"github.com/zazhedho/logus"
+
 	"github.com/zazhedho/authkit/internal/handlers/http/middleware"
+	"github.com/zazhedho/authkit/internal/infrastructure/async"
 	"github.com/zazhedho/authkit/internal/infrastructure/mfa"
 	"github.com/zazhedho/authkit/internal/infrastructure/token"
 	servicemfa "github.com/zazhedho/authkit/internal/services/mfa"
+	serviceuser "github.com/zazhedho/authkit/internal/services/user"
 )
 
 type mfaChallengeTokens struct{ tokens *token.Tokens }
@@ -65,10 +69,50 @@ func (mfaCrypto) GenerateBackupCodes(n int) ([]string, []string, error) {
 }
 func (mfaCrypto) HashBackupCode(code string) (string, bool) { return mfa.HashBackupCode(code) }
 
-type mfaNotifier struct{}
+type mfaNotifier struct {
+	users   serviceuser.Repository
+	mailer  servicemfa.SecurityNoticeMailer
+	appName string
+	runner  *async.Runner
+}
 
-func (mfaNotifier) Enabled(context.Context, string)                {}
-func (mfaNotifier) Disabled(context.Context, string)               {}
-func (mfaNotifier) Reset(context.Context, string)                  {}
-func (mfaNotifier) BackupCodeUsed(context.Context, string)         {}
-func (mfaNotifier) BackupCodesRegenerated(context.Context, string) {}
+func (n mfaNotifier) Enabled(ctx context.Context, userID string) {
+	n.send(ctx, userID, servicemfa.SecurityNoticeMFAEnabled)
+}
+
+func (n mfaNotifier) Disabled(ctx context.Context, userID string) {
+	n.send(ctx, userID, servicemfa.SecurityNoticeMFADisabled)
+}
+
+func (n mfaNotifier) Reset(ctx context.Context, userID string) {
+	n.send(ctx, userID, servicemfa.SecurityNoticeMFAReset)
+}
+
+func (n mfaNotifier) BackupCodeUsed(ctx context.Context, userID string) {
+	n.send(ctx, userID, servicemfa.SecurityNoticeBackupCodeUsed)
+}
+
+func (n mfaNotifier) BackupCodesRegenerated(ctx context.Context, userID string) {
+	n.send(ctx, userID, servicemfa.SecurityNoticeBackupCodesRegenerated)
+}
+
+func (n mfaNotifier) send(ctx context.Context, userID, event string) {
+	if n.users == nil || n.mailer == nil || n.runner == nil {
+		return
+	}
+	n.runner.Go(ctx, func(ctx context.Context) {
+		defer func() {
+			if recover() != nil {
+				logus.LogContextf(ctx, logus.LevelError, "mfa notification: delivery failed")
+			}
+		}()
+		user, err := n.users.GetByID(ctx, userID)
+		if err != nil {
+			logus.LogContextf(ctx, logus.LevelError, "mfa notification: recipient lookup failed")
+			return
+		}
+		if err := n.mailer.SendSecurityNotice(ctx, user.Email, n.appName, event); err != nil {
+			logus.LogContextf(ctx, logus.LevelError, "mfa notification: email delivery failed")
+		}
+	})
+}
