@@ -165,9 +165,27 @@ func (r *Repository) Confirm(ctx context.Context, id string) (bool, error) {
 	return result.RowsAffected > 0, nil
 }
 
+func (r *Repository) ConfirmConfig(ctx context.Context, id string, expected []byte) (bool, error) {
+	var row struct{ ID string }
+	result := r.db.WithContext(ctx).Raw(`UPDATE user_credentials SET confirmed_at = CURRENT_TIMESTAMP WHERE id = ? AND confirmed_at IS NULL AND config::text = ? RETURNING id`, id, string(expected)).Scan(&row)
+	if result.Error != nil {
+		return false, errCredentialOperation
+	}
+	return result.RowsAffected > 0, nil
+}
+
 func (r *Repository) ReplaceConfig(ctx context.Context, id string, expected, next []byte) (bool, error) {
 	var row struct{ ID string }
 	result := r.db.WithContext(ctx).Raw(`UPDATE user_credentials SET config = CAST(? AS jsonb) WHERE id = ? AND config = CAST(? AS jsonb) RETURNING id`, string(next), id, string(expected)).Scan(&row)
+	if result.Error != nil {
+		return false, errCredentialOperation
+	}
+	return result.RowsAffected > 0, nil
+}
+
+func (r *Repository) ReplaceUnconfirmedConfig(ctx context.Context, id string, expected, next []byte) (bool, error) {
+	var row struct{ ID string }
+	result := r.db.WithContext(ctx).Raw(`UPDATE user_credentials SET config = CAST(? AS jsonb) WHERE id = ? AND confirmed_at IS NULL AND config::text = ? RETURNING id`, string(next), id, string(expected)).Scan(&row)
 	if result.Error != nil {
 		return false, errCredentialOperation
 	}

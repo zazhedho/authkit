@@ -10,6 +10,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"github.com/zazhedho/gokit"
+	"github.com/zazhedho/logus"
 
 	domainaudit "github.com/zazhedho/authkit/internal/domain/audit"
 	domainauth "github.com/zazhedho/authkit/internal/domain/auth"
@@ -92,6 +93,9 @@ func (h *Handler) ConfirmMFA(ctx *gin.Context) {
 		}
 		ctx.JSON(http.StatusInternalServerError, gokit.InternalServerError(logID))
 		return
+	}
+	if err := h.Service.RevokeUserTokens(ctx.Request.Context(), userID); err != nil {
+		logus.LogContextf(ctx, logus.LevelError, "[UserHandler][ConfirmMFA] token and session revocation failed")
 	}
 	scope := domainauth.FromContext(ctx.Request.Context())
 	h.WriteAudit(ctx, domainaudit.AuditEvent{ActorUserID: userID, ActorRole: scope.Role, Action: domainaudit.ActionUpdate, Resource: "mfa", ResourceID: userID, Status: domainaudit.StatusSuccess, Message: "MFA enabled"})
@@ -210,17 +214,15 @@ func (h *Handler) ResetMFAByAdmin(ctx *gin.Context) {
 		respondUserNotFound(ctx, logID)
 		return
 	}
+	if err := h.Service.RevokeUserTokens(ctx.Request.Context(), id); err != nil {
+		respondMFAResetUnavailable(ctx, logID)
+		return
+	}
 	if err := resetter.Reset(ctx.Request.Context(), id); err != nil {
-		h.writeMFAResetAudit(ctx, scope, id, domainaudit.StatusFailed, "MFA reset failed")
 		respondMFAResetUnavailable(ctx, logID)
 		return
 	}
 	h.emit(ctx.Request.Context(), domainuser.MFAReset, id)
-	if err := h.Service.RevokeUserTokens(ctx.Request.Context(), id); err != nil {
-		h.writeMFAResetAudit(ctx, scope, id, domainaudit.StatusFailed, "Token and session revocation failed")
-		respondMFAResetUnavailable(ctx, logID)
-		return
-	}
 	h.writeMFAResetAudit(ctx, scope, id, domainaudit.StatusSuccess, "")
 	ctx.JSON(http.StatusOK, gokit.Response(http.StatusOK, "success", logID, map[string]bool{"reset": true}))
 }

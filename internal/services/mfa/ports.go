@@ -23,9 +23,11 @@ type Repository interface {
 	GetByUserAndType(context.Context, string, string) (domaincredential.Credential, error)
 	Create(context.Context, *domaincredential.Credential) error
 	Confirm(context.Context, string) (bool, error)
+	ConfirmConfig(context.Context, string, []byte) (bool, error)
 	Delete(context.Context, string) error
 	DeleteByUserAndTypes(context.Context, string, ...string) (int64, error)
 	ReplaceConfig(context.Context, string, []byte, []byte) (bool, error)
+	ReplaceUnconfirmedConfig(context.Context, string, []byte, []byte) (bool, error)
 	ConsumeBackupCode(context.Context, string, string) (bool, error)
 	AdvanceStep(context.Context, string, int64) (bool, error)
 	RecordFailure(context.Context, string) (int, *time.Time, error)

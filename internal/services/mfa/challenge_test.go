@@ -5,6 +5,8 @@ import (
 	"errors"
 	"testing"
 	"time"
+
+	domainmfa "github.com/zazhedho/authkit/internal/domain/mfa"
 )
 
 type challengeSigner struct{ value Challenge }
@@ -88,5 +90,32 @@ func TestChallengeRedeemAndComplete(t *testing.T) {
 	}
 	if _, err = svc.RedeemChallenge(ctx, "signed"); err == nil {
 		t.Fatal("accepted consumed token")
+	}
+}
+
+func TestCompleteChallengeRechecksRevocationCutoffBeforeConsuming(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		set  func(*challengeUsers, time.Time)
+	}{
+		{name: "cutoff moves after redeem", set: func(users *challengeUsers, clock time.Time) { users.cutoff = clock.Add(time.Second) }},
+		{name: "cutoff lookup fails", set: func(users *challengeUsers, _ time.Time) { users.fail = true }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			clock := time.Now()
+			store := &challengeStore{}
+			users := &challengeUsers{}
+			value := Challenge{UserID: "user", JTI: "id", IssuedAt: clock, ExpiresAt: clock.Add(time.Minute)}
+			svc := &Service{deps: Dependencies{Clock: func() time.Time { return clock }, ChallengeTokens: challengeSigner{value}, ChallengeStore: store, ChallengeUsers: users}}
+			challenge, err := svc.RedeemChallenge(ctx, "signed")
+			if err != nil {
+				t.Fatal(err)
+			}
+			tc.set(users, clock)
+			if err := svc.CompleteChallenge(ctx, challenge); !errors.Is(err, domainmfa.ErrOperation) || store.used {
+				t.Fatalf("complete error=%v challenge_consumed=%v", err, store.used)
+			}
+		})
 	}
 }

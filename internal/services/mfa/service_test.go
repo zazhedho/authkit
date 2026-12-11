@@ -25,6 +25,7 @@ type fakeRepo struct {
 	fail                           string
 	clock                          time.Time
 	beforeReplace, continueReplace chan struct{}
+	beforeConfirm                  func()
 }
 
 func (r *fakeRepo) GetByUserAndType(_ context.Context, user, kind string) (domaincredential.Credential, error) {
@@ -58,6 +59,11 @@ func (r *fakeRepo) Create(_ context.Context, c *domaincredential.Credential) err
 	return nil
 }
 func (r *fakeRepo) Confirm(_ context.Context, id string) (bool, error) {
+	if r.beforeConfirm != nil {
+		before := r.beforeConfirm
+		r.beforeConfirm = nil
+		before()
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.fail == "confirm" {
@@ -65,6 +71,25 @@ func (r *fakeRepo) Confirm(_ context.Context, id string) (bool, error) {
 	}
 	c, ok := r.items[id]
 	if !ok || c.ConfirmedAt != nil {
+		return false, nil
+	}
+	c.ConfirmedAt = &r.clock
+	r.items[id] = c
+	return true, nil
+}
+func (r *fakeRepo) ConfirmConfig(_ context.Context, id string, expected []byte) (bool, error) {
+	if r.beforeConfirm != nil {
+		before := r.beforeConfirm
+		r.beforeConfirm = nil
+		before()
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.fail == "confirm" {
+		return false, errFailure
+	}
+	c, ok := r.items[id]
+	if !ok || c.ConfirmedAt != nil || !bytes.Equal(c.Config, expected) {
 		return false, nil
 	}
 	c.ConfirmedAt = &r.clock
@@ -110,6 +135,20 @@ func (r *fakeRepo) ReplaceConfig(_ context.Context, id string, old, next []byte)
 	}
 	c, ok := r.items[id]
 	if !ok || !bytes.Equal(c.Config, old) {
+		return false, nil
+	}
+	c.Config = bytes.Clone(next)
+	r.items[id] = c
+	return true, nil
+}
+func (r *fakeRepo) ReplaceUnconfirmedConfig(_ context.Context, id string, expected, next []byte) (bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.fail == "replace" {
+		return false, errFailure
+	}
+	c, ok := r.items[id]
+	if !ok || c.ConfirmedAt != nil || !bytes.Equal(c.Config, expected) {
 		return false, nil
 	}
 	c.Config = bytes.Clone(next)
@@ -222,6 +261,33 @@ func (fakeTOTP) OTPAuthURI(string, string, []byte) (string, error) { return "otp
 func (fakeTOTP) Verify(_ []byte, code string, _ time.Time) (int64, bool) {
 	return 100, code == "123456"
 }
+
+type sequenceTOTP struct{ next atomic.Int32 }
+
+func (t *sequenceTOTP) GenerateSecret() ([]byte, error) {
+	return []byte(fmt.Sprintf("secret-%d", t.next.Add(1))), nil
+}
+func (*sequenceTOTP) EncodeSecret(secret []byte) string { return string(secret) }
+func (*sequenceTOTP) OTPAuthURI(string, string, []byte) (string, error) {
+	return "otpauth://totp/test", nil
+}
+func (*sequenceTOTP) Verify(secret []byte, code string, _ time.Time) (int64, bool) {
+	return 100, string(secret) == "secret-1" && code == "123456"
+}
+
+type raceKeys struct{}
+
+func (raceKeys) Seal(secret, aad []byte) (string, error) {
+	return string(aad) + "|" + string(secret), nil
+}
+func (raceKeys) Open(sealed string, aad []byte) ([]byte, string, error) {
+	prefix := append(bytes.Clone(aad), '|')
+	if !bytes.HasPrefix([]byte(sealed), prefix) {
+		return nil, "", errFailure
+	}
+	return bytes.Clone(bytes.TrimPrefix([]byte(sealed), prefix)), "key", nil
+}
+func (raceKeys) NeedsRotation(string) bool { return false }
 
 type fakeBackup struct{}
 
@@ -345,6 +411,40 @@ func TestConfirmFailureCleansBackup(t *testing.T) {
 				t.Fatal("partial confirmation")
 			}
 		})
+	}
+}
+
+func TestConfirmDoesNotConfirmSecretReplacedAfterVerification(t *testing.T) {
+	ctx := context.Background()
+	r := &fakeRepo{items: map[string]domaincredential.Credential{}, clock: now}
+	k := raceKeys{}
+	totp := &sequenceTOTP{}
+	s, err := NewService(Dependencies{Repository: r, KeyRing: k, TOTP: totp, BackupCodes: fakeBackup{}, Issuer: "issuer", Clock: func() time.Time { return r.clock }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.Setup(ctx, "user", "account"); err != nil {
+		t.Fatal(err)
+	}
+	r.beforeConfirm = func() {
+		if _, _, setupErr := s.Setup(ctx, "user", "account"); setupErr != nil {
+			t.Errorf("concurrent setup failed: %v", setupErr)
+		}
+	}
+	if _, err := s.Confirm(ctx, "user", "123456"); !errors.Is(err, domainmfa.ErrOperation) {
+		t.Fatal("confirmed credential changed after its secret was verified")
+	}
+	credential, err := r.GetByUserAndType(ctx, "user", "totp")
+	if err != nil || credential.ConfirmedAt != nil || len(r.items) != 1 {
+		t.Fatal("concurrent setup left an unverified secret confirmed")
+	}
+	var config secretConfig
+	if json.Unmarshal(credential.Config, &config) != nil {
+		t.Fatal("replacement config missing")
+	}
+	secret, _, err := k.Open(config.Sealed, aad("user"))
+	if err != nil || string(secret) != "secret-2" {
+		t.Fatal("concurrent setup did not leave replacement secret unconfirmed")
 	}
 }
 func TestDecryptionAndRepositoryErrorsFailClosed(t *testing.T) {

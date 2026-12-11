@@ -144,11 +144,12 @@ func TestMFASetupConfirmLoginAndAAL2Disable(t *testing.T) {
 	}
 	var initial struct {
 		Data struct {
-			AccessToken string `json:"access_token"`
+			AccessToken  string `json:"access_token"`
+			RefreshToken string `json:"refresh_token"`
 		} `json:"data"`
 	}
-	if err := json.Unmarshal(login.Body.Bytes(), &initial); err != nil || initial.Data.AccessToken == "" {
-		t.Fatalf("initial access token missing: %v", err)
+	if err := json.Unmarshal(login.Body.Bytes(), &initial); err != nil || initial.Data.AccessToken == "" || initial.Data.RefreshToken == "" {
+		t.Fatalf("initial token pair missing: %v", err)
 	}
 
 	setup := request(http.MethodPost, "/api/user/mfa/totp/setup", "", initial.Data.AccessToken)
@@ -183,9 +184,12 @@ func TestMFASetupConfirmLoginAndAAL2Disable(t *testing.T) {
 	}
 	assertMFANotices(t, core, mailer, "mfa_enabled")
 
-	blockedDisable := request(http.MethodDelete, "/api/user/mfa/totp", `{"password":"`+password+`","code":"000000"}`, initial.Data.AccessToken)
-	if blockedDisable.Code != http.StatusForbidden {
-		t.Fatalf("AAL 1 disable status=%d, want 403", blockedDisable.Code)
+	if stale := request(http.MethodGet, "/api/user", "", initial.Data.AccessToken); stale.Code != http.StatusUnauthorized {
+		t.Fatalf("old access token status=%d, want 401", stale.Code)
+	}
+	oldRefresh := request(http.MethodPost, "/api/user/refresh-token", `{"refresh_token":"`+initial.Data.RefreshToken+`"}`, "")
+	if oldRefresh.Code != http.StatusUnauthorized {
+		t.Fatalf("old refresh token status=%d, want 401", oldRefresh.Code)
 	}
 	if notices := mailer.notices(); len(notices) != 1 {
 		t.Fatalf("failed disable added a notice: %#v", notices)
@@ -325,6 +329,19 @@ func (r *managementCredentialStore) Confirm(_ context.Context, id string) (bool,
 	}
 	return false, nil
 }
+func (r *managementCredentialStore) ConfirmConfig(_ context.Context, id string, expected []byte) (bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for key, item := range r.items {
+		if item.ID == id && item.ConfirmedAt == nil && bytes.Equal(item.Config, expected) {
+			now := time.Now()
+			item.ConfirmedAt = &now
+			r.items[key] = item
+			return true, nil
+		}
+	}
+	return false, nil
+}
 func (r *managementCredentialStore) Delete(_ context.Context, id string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -353,6 +370,18 @@ func (r *managementCredentialStore) ReplaceConfig(_ context.Context, id string, 
 	defer r.mu.Unlock()
 	for key, item := range r.items {
 		if item.ID == id && bytes.Equal(item.Config, expected) {
+			item.Config = append([]byte(nil), next...)
+			r.items[key] = item
+			return true, nil
+		}
+	}
+	return false, nil
+}
+func (r *managementCredentialStore) ReplaceUnconfirmedConfig(_ context.Context, id string, expected, next []byte) (bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for key, item := range r.items {
+		if item.ID == id && item.ConfirmedAt == nil && bytes.Equal(item.Config, expected) {
 			item.Config = append([]byte(nil), next...)
 			r.items[key] = item
 			return true, nil

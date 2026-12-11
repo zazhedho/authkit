@@ -187,8 +187,14 @@ func TestMFARepositoryTransitions(t *testing.T) {
 		call        func(*Repository) (bool, error)
 	}{
 		{"confirm", `UPDATE user_credentials SET confirmed_at = CURRENT_TIMESTAMP WHERE id = .* AND confirmed_at IS NULL RETURNING id`, []any{"id"}, func(r *Repository) (bool, error) { return r.Confirm(context.Background(), "id") }},
+		{"confirm_config", `UPDATE user_credentials SET confirmed_at = CURRENT_TIMESTAMP WHERE id = .* AND confirmed_at IS NULL AND config::text = .* RETURNING id`, []any{"id", `{"old":1}`}, func(r *Repository) (bool, error) {
+			return r.ConfirmConfig(context.Background(), "id", []byte(`{"old":1}`))
+		}},
 		{"replace", `UPDATE user_credentials SET config = .* WHERE id = .* AND config = .* RETURNING id`, []any{`{"new":1}`, "id", `{"old":1}`}, func(r *Repository) (bool, error) {
 			return r.ReplaceConfig(context.Background(), "id", []byte(`{"old":1}`), []byte(`{"new":1}`))
+		}},
+		{"replace_unconfirmed", `UPDATE user_credentials SET config = .* WHERE id = .* AND confirmed_at IS NULL AND config::text = .* RETURNING id`, []any{`{"new":1}`, "id", `{"old":1}`}, func(r *Repository) (bool, error) {
+			return r.ReplaceUnconfirmedConfig(context.Background(), "id", []byte(`{"old":1}`), []byte(`{"new":1}`))
 		}},
 		{"consume", `UPDATE user_credentials SET config = .*jsonb_set.*last_used_at = CURRENT_TIMESTAMP.*WHERE.*type = .*jsonb_exists.*RETURNING id`, []any{"hash", "id", "backup_codes", "hash"}, func(r *Repository) (bool, error) { return r.ConsumeBackupCode(context.Background(), "id", "hash") }},
 	} {

@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gin-gonic/gin"
+
 	domainauth "github.com/zazhedho/authkit/internal/domain/auth"
 	domainmfa "github.com/zazhedho/authkit/internal/domain/mfa"
 	domainuser "github.com/zazhedho/authkit/internal/domain/user"
@@ -23,6 +25,7 @@ type mfaManagementDouble struct {
 	setupErr    error
 	confirm     []string
 	confirmErr  error
+	resetErr    error
 	verifyErr   error
 	backupErr   error
 	regen       []string
@@ -60,6 +63,10 @@ func (m *mfaManagementDouble) RegenerateBackupCodes(context.Context, string) ([]
 func (m *mfaManagementDouble) Disable(context.Context, string) error {
 	m.record("disable")
 	return m.disableErr
+}
+func (m *mfaManagementDouble) Reset(context.Context, string) error {
+	m.record("reset")
+	return m.resetErr
 }
 
 type mfaPasswordService struct {
@@ -180,6 +187,81 @@ func TestMFAConfirmMapsFailuresAndEmitsOnceOnSuccess(t *testing.T) {
 				}
 			} else if len(audit.events) != 0 || len(events.kinds) != 0 {
 				t.Fatal("failed confirmation emitted audit or event")
+			}
+		})
+	}
+}
+
+type mfaRevocationService struct {
+	Service
+	err   error
+	calls int
+}
+
+func (s *mfaRevocationService) RevokeUserTokens(context.Context, string) error {
+	s.calls++
+	return s.err
+}
+
+func TestMFAConfirmReturnsBackupCodesWhenSessionRevocationFails(t *testing.T) {
+	h, m, _, _ := mfaManagementHandler()
+	m.confirm = []string{"BACKUP-ONE", "BACKUP-TWO"}
+	revoker := &mfaRevocationService{Service: h.Service, err: errors.New("revocation unavailable")}
+	h.Service = revoker
+	ctx, rec := newUserHandlerTestContext(t, http.MethodPost, "/mfa/totp/confirm", `{"code":"123456"}`, mfaScope())
+
+	h.ConfirmMFA(ctx)
+
+	codes, ok := mfaResponseData(t, rec)["backup_codes"].([]any)
+	if rec.Code != http.StatusOK || !ok || len(codes) != 2 || revoker.calls != 1 || strings.Contains(rec.Body.String(), "revocation unavailable") {
+		t.Fatalf("status=%d codes=%v revocations=%d", rec.Code, codes, revoker.calls)
+	}
+}
+
+type mfaResetService struct {
+	Service
+	trace *[]string
+	err   error
+}
+
+func (s *mfaResetService) RevokeUserTokens(context.Context, string) error {
+	*s.trace = append(*s.trace, "revoke")
+	return s.err
+}
+
+func TestResetMFAByAdminRevokesBeforeResetAndEmitsAfterSuccess(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		revokeErr error
+		resetErr  error
+		status    int
+		calls     []string
+	}{
+		{name: "revocation fails", revokeErr: errors.New("unavailable"), status: http.StatusServiceUnavailable, calls: []string{"revoke"}},
+		{name: "reset fails", resetErr: errors.New("unavailable"), status: http.StatusServiceUnavailable, calls: []string{"revoke", "reset"}},
+		{name: "success", status: http.StatusOK, calls: []string{"revoke", "reset"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, m, audit, events := mfaManagementHandler()
+			m.enabled = true
+			m.resetErr = tc.resetErr
+			var calls []string
+			m.trace = &calls
+			h.Service = &mfaResetService{Service: h.Service, trace: &calls, err: tc.revokeErr}
+			ctx, rec := newUserHandlerTestContext(t, http.MethodPost, "/user/550e8400-e29b-41d4-a716-446655440000/mfa/reset", "", mfaScope())
+			ctx.Params = gin.Params{{Key: "id", Value: "550e8400-e29b-41d4-a716-446655440000"}}
+
+			h.ResetMFAByAdmin(ctx)
+
+			if rec.Code != tc.status || !reflect.DeepEqual(calls, tc.calls) {
+				t.Fatalf("status=%d calls=%v", rec.Code, calls)
+			}
+			if tc.name == "success" {
+				if len(audit.events) != 1 || audit.events[0].Status != "success" || len(events.kinds) != 1 || events.kinds[0] != domainuser.MFAReset {
+					t.Fatalf("audit=%+v events=%+v", audit.events, events.kinds)
+				}
+			} else if len(audit.events) != 0 || len(events.kinds) != 0 {
+				t.Fatal("reset emitted audit or event before both operations succeeded")
 			}
 		})
 	}

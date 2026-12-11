@@ -84,7 +84,7 @@ func (s *Service) Setup(ctx context.Context, user, account string) (string, stri
 		return "", "", domainmfa.ErrOperation
 	}
 	if exists {
-		ok, e := s.deps.Repository.ReplaceConfig(ctx, c.ID, c.Config, config)
+		ok, e := s.deps.Repository.ReplaceUnconfirmedConfig(ctx, c.ID, c.Config, config)
 		if e != nil || !ok {
 			return "", "", domainmfa.ErrOperation
 		}
@@ -167,7 +167,7 @@ func (s *Service) Confirm(ctx context.Context, user, code string) ([]string, err
 	if s.deps.Repository.Create(ctx, &backup) != nil {
 		return nil, domainmfa.ErrOperation
 	}
-	ok, err := s.deps.Repository.Confirm(ctx, c.ID)
+	ok, err := s.deps.Repository.ConfirmConfig(ctx, c.ID, c.Config)
 	if err != nil || !ok {
 		_ = s.deps.Repository.Delete(context.WithoutCancel(ctx), backup.ID)
 		return nil, domainmfa.ErrOperation

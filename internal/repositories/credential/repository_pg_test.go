@@ -1,6 +1,7 @@
 package credential
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -244,6 +245,38 @@ func TestPostgresMFAConfigAndConfirmation(t *testing.T) {
 	}
 	if changed, err := repo.ConsumeBackupCode(t.Context(), item.ID, "a"); err != nil || changed {
 		t.Fatalf("wrong type: %v %v", changed, err)
+	}
+}
+
+func TestPostgresMFAEnrollmentConfigCompareAndSwap(t *testing.T) {
+	_, repo, userID := credentialPostgres(t)
+	item := &domaincredential.Credential{UserID: userID, Type: "totp", Config: []byte(`{"secret":"first"}`)}
+	if err := repo.Create(t.Context(), item); err != nil {
+		t.Fatal(err)
+	}
+	read, err := repo.GetByUserAndType(t.Context(), userID, "totp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	changed, err := repo.ReplaceUnconfirmedConfig(t.Context(), item.ID, read.Config, []byte(`{"secret":"second"}`))
+	if err != nil || !changed {
+		t.Fatalf("unconfirmed replacement: %v %v", changed, err)
+	}
+	confirmed, err := repo.ConfirmConfig(t.Context(), item.ID, read.Config)
+	if err != nil || confirmed {
+		t.Fatalf("stale confirmation: %v %v", confirmed, err)
+	}
+	read, err = repo.GetByUserAndType(t.Context(), userID, "totp")
+	if err != nil || read.ConfirmedAt != nil || !bytes.Contains(read.Config, []byte(`"second"`)) {
+		t.Fatal("replacement config was confirmed with stale verification")
+	}
+	confirmed, err = repo.ConfirmConfig(t.Context(), item.ID, read.Config)
+	if err != nil || !confirmed {
+		t.Fatalf("current confirmation: %v %v", confirmed, err)
+	}
+	changed, err = repo.ReplaceUnconfirmedConfig(t.Context(), item.ID, read.Config, []byte(`{"secret":"third"}`))
+	if err != nil || changed {
+		t.Fatalf("confirmed credential replacement: %v %v", changed, err)
 	}
 }
 

@@ -38,11 +38,15 @@ func (s *Service) RedeemChallenge(ctx context.Context, raw string) (Challenge, e
 	return c, nil
 }
 func (s *Service) CompleteChallenge(ctx context.Context, c Challenge) error {
-	if missing(s.deps.ChallengeStore) || c.JTI == "" {
+	if missing(s.deps.ChallengeStore) || missing(s.deps.ChallengeUsers) || c.UserID == "" || c.JTI == "" || c.IssuedAt.IsZero() {
 		return domainmfa.ErrOperation
 	}
 	ttl := c.ExpiresAt.Sub(s.deps.Clock())
 	if ttl <= 0 {
+		return domainmfa.ErrOperation
+	}
+	cutoff, err := s.deps.ChallengeUsers.TokensValidAfter(ctx, c.UserID)
+	if err != nil || (!cutoff.IsZero() && c.IssuedAt.UnixMilli() <= cutoff.UnixMilli()) {
 		return domainmfa.ErrOperation
 	}
 	ok, err := s.deps.ChallengeStore.Consume(ctx, c.JTI, ttl)
