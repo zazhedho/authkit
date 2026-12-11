@@ -372,6 +372,10 @@ func chainToken(name string) string {
 		return "auth"
 	case strings.Contains(name, "PermissionMiddleware"):
 		return "can"
+	case strings.Contains(name, "RequireAAL"):
+		return "aal"
+	case strings.Contains(name, "RequireFresh"):
+		return "fresh"
 	case strings.Contains(strings.ToLower(name), "ratelimit"), strings.Contains(name, "(*limiter)"):
 		return "limit"
 	}

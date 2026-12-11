@@ -485,13 +485,17 @@ List endpoints take `page`, `limit`, `search`, `order_by`, `order_direction` and
 
 ## MFA configuration
 
-MFA is disabled by default. Set `MFA.Enabled` (or `MFA_ENABLED=true`) to assemble the MFA service. Redis and a mailer must be configured, along with valid OTP/reset secrets required by the chosen mailer.
+MFA is disabled by default. Set `MFA.Enabled` (or `MFA_ENABLED=true`) to assemble the MFA service. Redis is required. OTP and reset secrets are separate and required only when their mailers are configured.
 
 Set `MFA.Issuer` (`MFA_ISSUER`) to the authenticator issuer; it defaults to `AppName`. Set `MFA.Keys` to a map of key IDs to standard base64-encoded 32-byte keys, and `MFA.CurrentKeyID` to the active ID. For environment configuration, use `MFA_KEYS=id:base64key,id2:base64key` and `MFA_CURRENT_KEY_ID=id`. Keys must be distinct; retain old keys while stored secrets still need them. Store keys in a secret manager and never log them.
 
 ### Login with MFA
 
-When MFA is enabled and a user has a confirmed MFA credential, password and Google login return HTTP 403 with `mfa_required` and an `mfa_token` in the response data. No access token, refresh token, or session is created. Completing the MFA challenge is not yet available; MFA management routes and notification emails are also not yet enabled.
+When MFA is enabled and a user has a confirmed MFA credential, password and Google login return HTTP 403 with `mfa_required` and an `mfa_token` in the response data. No access token, refresh token, or session is created. Complete the challenge with `POST /user/login/mfa`.
+
+### Managing MFA
+
+Authenticated users can set up TOTP, confirm it to receive backup codes once, check whether MFA is enabled, regenerate backup codes with a fresh TOTP code, or disable MFA with their current password and a fresh AAL 2 proof. MFA notifications by email are not available yet.
 
 ## Configuration
 

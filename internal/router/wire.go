@@ -49,8 +49,9 @@ import (
 
 const (
 	// asyncLimit caps the mail sends running after their responses.
-	asyncLimit   = 16
-	asyncTimeout = 30 * time.Second
+	asyncLimit         = 16
+	asyncTimeout       = 30 * time.Second
+	mfaFreshnessWindow = 5 * time.Minute
 )
 
 // Core is the assembled kit: the Deps the modules mount from, plus the pieces
@@ -209,6 +210,8 @@ func Wire(cfg config.Config) (*Core, error) {
 		Deps: module.Deps{
 			Auth:          authMiddleware.AuthMiddleware(),
 			Can:           authMiddleware.PermissionMiddleware,
+			RequireAAL2:   middleware.RequireAAL(2),
+			RequireFresh:  middleware.RequireFresh(mfaFreshnessWindow),
 			RegisterLimit: registerRateLimit(cfg),
 			AuthLimit:     authRateLimit(cfg),
 			User: httpuser.New(userSvc, sessionSvc, loginLimiter, auditSvc, httpuser.Options{

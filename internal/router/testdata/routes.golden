@@ -49,6 +49,7 @@ DELETE /api/permission/:id -> auth > can > permission.(*Handler).Delete-fm
 DELETE /api/role/:id -> auth > can > role.(*Handler).Delete-fm
 DELETE /api/user -> auth > user.(*Handler).Delete-fm
 DELETE /api/user/:id -> auth > can > user.(*Handler).DeleteUserByID-fm
+DELETE /api/user/mfa/totp -> auth > aal > fresh > user.(*Handler).DisableMFA-fm
 DELETE /api/user/session/:session_id -> auth > session.(*Handler).RevokeSession-fm
 GET /api/audit/:id -> auth > can > audit.(*Handler).GetByID-fm
 GET /api/audits -> auth > can > audit.(*Handler).GetAll-fm
@@ -65,6 +66,7 @@ GET /api/role/:id -> auth > can > role.(*Handler).GetByID-fm
 GET /api/roles -> auth > can > role.(*Handler).GetAll-fm
 GET /api/user -> auth > user.(*Handler).GetUserByAuth-fm
 GET /api/user/:id -> auth > can > user.(*Handler).GetUserByID-fm
+GET /api/user/mfa -> auth > user.(*Handler).MFAStatus-fm
 GET /api/user/register/status -> user.(*Handler).GetRegisterStatus-fm
 GET /api/user/sessions -> auth > session.(*Handler).GetActiveSessions-fm
 GET /api/users -> auth > can > user.(*Handler).GetAllUsers-fm
@@ -78,6 +80,9 @@ POST /api/user/google/login -> limit > user.(*Handler).GoogleLogin-fm
 POST /api/user/login -> limit > user.(*Handler).Login-fm
 POST /api/user/login/mfa -> limit > user.(*Handler).LoginMFA-fm
 POST /api/user/logout -> auth > user.(*Handler).Logout-fm
+POST /api/user/mfa/backup-codes/regenerate -> auth > aal > fresh > user.(*Handler).RegenerateMFABackupCodes-fm
+POST /api/user/mfa/totp/confirm -> auth > user.(*Handler).ConfirmMFA-fm
+POST /api/user/mfa/totp/setup -> auth > user.(*Handler).SetupMFA-fm
 POST /api/user/refresh-token -> limit > user.(*Handler).RefreshToken-fm
 POST /api/user/register -> limit > user.(*Handler).Register-fm
 POST /api/user/register/otp/send -> limit > user.(*Handler).SendRegisterOTP-fm

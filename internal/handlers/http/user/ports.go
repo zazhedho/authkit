@@ -68,12 +68,16 @@ type AppConfigService interface {
 }
 
 type MFAService interface {
+	Setup(context.Context, string, string) (string, string, error)
+	Confirm(context.Context, string, string) ([]string, error)
 	Enabled(context.Context, string) (bool, error)
 	IssueChallenge(context.Context, string, []string, time.Time) (string, error)
 	RedeemChallenge(context.Context, string) (domainmfa.Challenge, error)
 	CompleteChallenge(context.Context, domainmfa.Challenge) error
 	Verify(context.Context, string, string) error
 	VerifyBackup(context.Context, string, string) error
+	RegenerateBackupCodes(context.Context, string) ([]string, error)
+	Disable(context.Context, string) error
 }
 
 // OTPService sends and verifies registration OTP codes.

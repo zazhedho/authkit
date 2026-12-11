@@ -15,6 +15,9 @@ func Register(r gin.IRouter, d module.Deps) error {
 		return errors.New("router: the user handler is missing")
 	}
 	h := d.User
+	if h.MFA != nil && (d.RequireAAL2 == nil || d.RequireFresh == nil) {
+		return errors.New("router: MFA assurance middleware is missing")
+	}
 
 	user := r.Group("/user")
 	{
@@ -34,6 +37,13 @@ func Register(r gin.IRouter, d module.Deps) error {
 
 		userPriv := user.Group("").Use(d.Auth)
 		{
+			if h.MFA != nil {
+				userPriv.GET("/mfa", h.MFAStatus)
+				userPriv.POST("/mfa/totp/setup", h.SetupMFA)
+				userPriv.POST("/mfa/totp/confirm", h.ConfirmMFA)
+				userPriv.DELETE("/mfa/totp", d.RequireAAL2, d.RequireFresh, h.DisableMFA)
+				userPriv.POST("/mfa/backup-codes/regenerate", d.RequireAAL2, d.RequireFresh, h.RegenerateMFABackupCodes)
+			}
 			userPriv.POST("/logout", h.Logout)
 			userPriv.GET("", h.GetUserByAuth)
 			userPriv.GET("/:id", d.Can("users", "view"), h.GetUserByID)

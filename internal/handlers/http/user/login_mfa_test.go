@@ -80,6 +80,14 @@ func TestLoginMFAFailuresCloseAndNonMFAProceeds(t *testing.T) {
 func (m *loginMFADouble) Enabled(context.Context, string) (bool, error) {
 	return m.enabled, m.lookupErr
 }
+func (*loginMFADouble) Setup(context.Context, string, string) (string, string, error) {
+	return "", "", nil
+}
+func (*loginMFADouble) Confirm(context.Context, string, string) ([]string, error) { return nil, nil }
+func (*loginMFADouble) RegenerateBackupCodes(context.Context, string) ([]string, error) {
+	return nil, nil
+}
+func (*loginMFADouble) Disable(context.Context, string) error { return nil }
 func (m *loginMFADouble) IssueChallenge(_ context.Context, _ string, amr []string, at time.Time) (string, error) {
 	m.issued++
 	m.amr, m.authTime = amr, at
