@@ -5,6 +5,10 @@ Users, JWT authentication, sessions, RBAC, menus, audit trails and runtime app c
 ## Features
 
 - Registration and login with email or phone and password, plus OIDC sign-in.
+- Email verification by code or link, optional unique usernames, and a configurable password policy with a breach check.
+- TOTP multi-factor authentication with backup codes, assurance levels and step-up for sensitive routes.
+- Generic OIDC login for providers you allow-list (Google included), with single-use ID tokens and optional email linking.
+- An async event sink for login, registration, MFA and session events.
 - HS256 JWT access and refresh tokens with rotation, logout and a token blacklist.
 - Optional registration OTP and password reset by e-mail (Redis and SMTP).
 - Per-IP and per-account login throttling, register and auth-route rate limits, and Redis-backed session management.
