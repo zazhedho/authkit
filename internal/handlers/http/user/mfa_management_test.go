@@ -120,75 +120,111 @@ func mfaResponseData(t *testing.T, rec *httptest.ResponseRecorder) map[string]an
 	return response.Data
 }
 
+type mfaSetupCase struct {
+	name     string
+	setupErr error
+	status   int
+}
+
 func TestMFASetupReturnsSecretOnceAndConflictsWhenAlreadyEnabled(t *testing.T) {
-	for _, tc := range []struct {
-		name     string
-		setupErr error
-		status   int
-	}{
+	for _, tc := range []mfaSetupCase{
 		{name: "setup", status: http.StatusOK},
 		{name: "already enabled", setupErr: domainmfa.ErrMFAAlreadyEnabled, status: http.StatusConflict},
 		{name: "private failure", setupErr: errors.New("private secret detail"), status: http.StatusInternalServerError},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h, m, audit, events := mfaManagementHandler()
-			m.setupErr = tc.setupErr
-			ctx, rec := newUserHandlerTestContext(t, http.MethodPost, "/mfa/totp/setup", "", mfaScope())
-			h.SetupMFA(ctx)
-			if rec.Code != tc.status {
-				t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
-			}
-			if tc.name == "setup" {
-				data := mfaResponseData(t, rec)
-				if data["secret"] != m.setupSecret || data["otpauth_uri"] != m.setupURI || m.setupSecret == "" {
-					t.Fatalf("setup response data=%v", data)
-				}
-				if len(audit.events) != 0 || len(events.kinds) != 0 {
-					t.Fatal("setup emitted audit or event")
-				}
-			}
-			if strings.Contains(rec.Body.String(), "private secret detail") || (tc.name != "setup" && strings.Contains(rec.Body.String(), m.setupSecret)) {
-				t.Fatal("secret or private error exposed")
-			}
-			if len(audit.events) != 0 || len(events.kinds) != 0 {
-				t.Fatal("failed setup emitted audit or event")
-			}
+			runMFASetupCase(t, tc)
 		})
 	}
 }
 
+func runMFASetupCase(t *testing.T, tc mfaSetupCase) {
+	t.Helper()
+	h, m, audit, events := mfaManagementHandler()
+	m.setupErr = tc.setupErr
+	ctx, rec := newUserHandlerTestContext(t, http.MethodPost, "/mfa/totp/setup", "", mfaScope())
+	h.SetupMFA(ctx)
+	if rec.Code != tc.status {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if tc.name == "setup" {
+		assertMFASetupResponse(t, rec, m, audit, events)
+	}
+	assertMFASetupDoesNotLeakSecret(t, tc, rec, m)
+	if len(audit.events) != 0 || len(events.kinds) != 0 {
+		t.Fatal("failed setup emitted audit or event")
+	}
+}
+
+func assertMFASetupResponse(t *testing.T, rec *httptest.ResponseRecorder, m *mfaManagementDouble, audit *mfaAudit, events *recordedEvents) {
+	t.Helper()
+	data := mfaResponseData(t, rec)
+	if data["secret"] != m.setupSecret || data["otpauth_uri"] != m.setupURI || m.setupSecret == "" {
+		t.Fatalf("setup response data=%v", data)
+	}
+	if len(audit.events) != 0 || len(events.kinds) != 0 {
+		t.Fatal("setup emitted audit or event")
+	}
+}
+
+func assertMFASetupDoesNotLeakSecret(t *testing.T, tc mfaSetupCase, rec *httptest.ResponseRecorder, m *mfaManagementDouble) {
+	t.Helper()
+	if strings.Contains(rec.Body.String(), "private secret detail") || (tc.name != "setup" && strings.Contains(rec.Body.String(), m.setupSecret)) {
+		t.Fatal("secret or private error exposed")
+	}
+}
+
+type mfaConfirmCase struct {
+	name       string
+	confirmErr error
+	status     int
+	locked     bool
+}
+
 func TestMFAConfirmMapsFailuresAndEmitsOnceOnSuccess(t *testing.T) {
-	for _, tc := range []struct {
-		name       string
-		confirmErr error
-		status     int
-		locked     bool
-	}{
+	for _, tc := range []mfaConfirmCase{
 		{name: "wrong code", confirmErr: domainmfa.ErrInvalidCode, status: http.StatusBadRequest},
 		{name: "locked", confirmErr: &domainmfa.LockedError{RetryAfter: time.Now().Add(time.Minute)}, status: http.StatusTooManyRequests, locked: true},
 		{name: "success", status: http.StatusOK},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h, m, audit, events := mfaManagementHandler()
-			m.confirmErr = tc.confirmErr
-			m.confirm = []string{"BACKUP-ONE", "BACKUP-TWO"}
-			ctx, rec := newUserHandlerTestContext(t, http.MethodPost, "/mfa/totp/confirm", `{"code":"123456"}`, mfaScope())
-			h.ConfirmMFA(ctx)
-			if rec.Code != tc.status || strings.Contains(rec.Body.String(), "123456") || strings.Contains(rec.Body.String(), "invalid MFA code") {
-				t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
-			}
-			if tc.locked && rec.Header().Get("Retry-After") == "" {
-				t.Fatal("locked response lacks Retry-After")
-			}
-			if tc.name == "success" {
-				codes, ok := mfaResponseData(t, rec)["backup_codes"].([]any)
-				if !ok || len(codes) != 2 || len(audit.events) != 1 || audit.events[0].Message != "MFA enabled" || len(events.kinds) != 1 || events.kinds[0] != domainuser.MFAEnabled {
-					t.Fatalf("codes=%v audit=%+v events=%+v", codes, audit.events, events.kinds)
-				}
-			} else if len(audit.events) != 0 || len(events.kinds) != 0 {
-				t.Fatal("failed confirmation emitted audit or event")
-			}
+			runMFAConfirmCase(t, tc)
 		})
+	}
+}
+
+func runMFAConfirmCase(t *testing.T, tc mfaConfirmCase) {
+	t.Helper()
+	h, m, audit, events := mfaManagementHandler()
+	m.confirmErr = tc.confirmErr
+	m.confirm = []string{"BACKUP-ONE", "BACKUP-TWO"}
+	ctx, rec := newUserHandlerTestContext(t, http.MethodPost, "/mfa/totp/confirm", `{"code":"123456"}`, mfaScope())
+	h.ConfirmMFA(ctx)
+	assertMFAConfirmResponse(t, tc, rec)
+	if tc.name == "success" {
+		assertMFAConfirmSuccess(t, rec, audit, events)
+		return
+	}
+	if len(audit.events) != 0 || len(events.kinds) != 0 {
+		t.Fatal("failed confirmation emitted audit or event")
+	}
+}
+
+func assertMFAConfirmResponse(t *testing.T, tc mfaConfirmCase, rec *httptest.ResponseRecorder) {
+	t.Helper()
+	if rec.Code != tc.status || strings.Contains(rec.Body.String(), "123456") || strings.Contains(rec.Body.String(), "invalid MFA code") {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if tc.locked && rec.Header().Get("Retry-After") == "" {
+		t.Fatal("locked response lacks Retry-After")
+	}
+}
+
+func assertMFAConfirmSuccess(t *testing.T, rec *httptest.ResponseRecorder, audit *mfaAudit, events *recordedEvents) {
+	t.Helper()
+	codes, ok := mfaResponseData(t, rec)["backup_codes"].([]any)
+	if !ok || len(codes) != 2 || len(audit.events) != 1 || audit.events[0].Message != "MFA enabled" || len(events.kinds) != 1 || events.kinds[0] != domainuser.MFAEnabled {
+		t.Fatalf("codes=%v audit=%+v events=%+v", codes, audit.events, events.kinds)
 	}
 }
 
@@ -267,16 +303,18 @@ func TestResetMFAByAdminRevokesBeforeResetAndEmitsAfterSuccess(t *testing.T) {
 	}
 }
 
+type mfaDisableCase struct {
+	name        string
+	passwordErr error
+	verifyErr   error
+	backup      bool
+	blocked     bool
+	status      int
+	wantCalls   []string
+}
+
 func TestMFADisableChecksPasswordThenCodeBeforeDisabling(t *testing.T) {
-	for _, tc := range []struct {
-		name        string
-		passwordErr error
-		verifyErr   error
-		backup      bool
-		blocked     bool
-		status      int
-		wantCalls   []string
-	}{
+	for _, tc := range []mfaDisableCase{
 		{name: "blocked password", blocked: true, status: http.StatusTooManyRequests},
 		{name: "wrong password", passwordErr: domainuser.ErrPasswordIncorrect, status: http.StatusBadRequest, wantCalls: []string{"password"}},
 		{name: "wrong code", verifyErr: domainmfa.ErrInvalidCode, status: http.StatusUnauthorized, wantCalls: []string{"password", "verify"}},
@@ -285,84 +323,115 @@ func TestMFADisableChecksPasswordThenCodeBeforeDisabling(t *testing.T) {
 		{name: "success", status: http.StatusOK, wantCalls: []string{"password", "verify", "disable"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h, m, audit, events := mfaManagementHandler()
-			var calls []string
-			m.trace = &calls
-			base := h.Service.(*userServiceTestDouble)
-			h.Service = &mfaPasswordService{userServiceTestDouble: base, trace: &calls, passwordErr: tc.passwordErr}
-			limiter := &mfaAttemptLimiter{blocked: tc.blocked}
-			h.LoginLimiter = limiter
-			sessions := &sessionServiceUserHandlerTestDouble{}
-			h.SessionSvc = sessions
-			m.verifyErr = tc.verifyErr
-			if tc.backup {
-				m.backupErr = tc.verifyErr
-			}
-			body := `{"password":"Passw0rd!x","code":"123456"}`
-			if tc.backup {
-				body = `{"password":"Passw0rd!x","backup_code":"BACKUP-ONE"}`
-			}
-			ctx, rec := newUserHandlerTestContext(t, http.MethodDelete, "/mfa/totp", body, mfaScope())
-			h.DisableMFA(ctx)
-			if rec.Code != tc.status || strings.Contains(rec.Body.String(), "Passw0rd!x") || strings.Contains(rec.Body.String(), "123456") || strings.Contains(rec.Body.String(), "BACKUP-ONE") {
-				t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
-			}
-			if !reflect.DeepEqual(calls, tc.wantCalls) {
-				t.Fatalf("calls=%v want=%v", calls, tc.wantCalls)
-			}
-			if tc.status == http.StatusTooManyRequests && rec.Header().Get("Retry-After") == "" {
-				t.Fatal("locked response lacks Retry-After")
-			}
-			if tc.name == "wrong password" && limiter.failures != 1 {
-				t.Fatalf("password failure count=%d, want 1", limiter.failures)
-			}
-			if tc.name == "success" {
-				if len(audit.events) != 1 || audit.events[0].Message != "MFA disabled" || len(events.kinds) != 1 || events.kinds[0] != domainuser.MFADisabled {
-					t.Fatalf("audit=%+v events=%+v", audit.events, events.kinds)
-				}
-				if sessions.destroyedID != "" || sessions.destroyedUserID != "" {
-					t.Fatal("MFA disable destroyed a session")
-				}
-			} else if len(audit.events) != 0 || len(events.kinds) != 0 {
-				t.Fatal("failed disable emitted audit or event")
-			}
+			runMFADisableCase(t, tc)
 		})
 	}
 }
 
+func runMFADisableCase(t *testing.T, tc mfaDisableCase) {
+	t.Helper()
+	h, m, audit, events := mfaManagementHandler()
+	var calls []string
+	m.trace = &calls
+	base := h.Service.(*userServiceTestDouble)
+	h.Service = &mfaPasswordService{userServiceTestDouble: base, trace: &calls, passwordErr: tc.passwordErr}
+	limiter := &mfaAttemptLimiter{blocked: tc.blocked}
+	h.LoginLimiter = limiter
+	sessions := &sessionServiceUserHandlerTestDouble{}
+	h.SessionSvc = sessions
+	m.verifyErr = tc.verifyErr
+	if tc.backup {
+		m.backupErr = tc.verifyErr
+	}
+	body := `{"password":"Passw0rd!x","code":"123456"}`
+	if tc.backup {
+		body = `{"password":"Passw0rd!x","backup_code":"BACKUP-ONE"}`
+	}
+	ctx, rec := newUserHandlerTestContext(t, http.MethodDelete, "/mfa/totp", body, mfaScope())
+	h.DisableMFA(ctx)
+	assertMFADisableResponse(t, tc, rec, calls, limiter)
+	assertMFADisableOutcome(t, tc, audit, events, sessions)
+}
+
+func assertMFADisableResponse(t *testing.T, tc mfaDisableCase, rec *httptest.ResponseRecorder, calls []string, limiter *mfaAttemptLimiter) {
+	t.Helper()
+	if rec.Code != tc.status || strings.Contains(rec.Body.String(), "Passw0rd!x") || strings.Contains(rec.Body.String(), "123456") || strings.Contains(rec.Body.String(), "BACKUP-ONE") {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if !reflect.DeepEqual(calls, tc.wantCalls) {
+		t.Fatalf("calls=%v want=%v", calls, tc.wantCalls)
+	}
+	if tc.status == http.StatusTooManyRequests && rec.Header().Get("Retry-After") == "" {
+		t.Fatal("locked response lacks Retry-After")
+	}
+	if tc.name == "wrong password" && limiter.failures != 1 {
+		t.Fatalf("password failure count=%d, want 1", limiter.failures)
+	}
+}
+
+func assertMFADisableOutcome(t *testing.T, tc mfaDisableCase, audit *mfaAudit, events *recordedEvents, sessions *sessionServiceUserHandlerTestDouble) {
+	t.Helper()
+	if tc.name == "success" {
+		if len(audit.events) != 1 || audit.events[0].Message != "MFA disabled" || len(events.kinds) != 1 || events.kinds[0] != domainuser.MFADisabled {
+			t.Fatalf("audit=%+v events=%+v", audit.events, events.kinds)
+		}
+		if sessions.destroyedID != "" || sessions.destroyedUserID != "" {
+			t.Fatal("MFA disable destroyed a session")
+		}
+		return
+	}
+	if len(audit.events) != 0 || len(events.kinds) != 0 {
+		t.Fatal("failed disable emitted audit or event")
+	}
+}
+
+type mfaRegenerateCase struct {
+	name      string
+	body      string
+	verifyErr error
+	status    int
+}
+
 func TestMFARegenerateBackupCodesRequiresTOTPAndAuditsSuccess(t *testing.T) {
-	for _, tc := range []struct {
-		name      string
-		body      string
-		verifyErr error
-		status    int
-	}{
+	for _, tc := range []mfaRegenerateCase{
 		{name: "wrong code", body: `{"code":"123456"}`, verifyErr: domainmfa.ErrInvalidCode, status: http.StatusUnauthorized},
 		{name: "locked code", body: `{"code":"123456"}`, verifyErr: &domainmfa.LockedError{RetryAfter: time.Now().Add(time.Minute)}, status: http.StatusTooManyRequests},
 		{name: "backup rejected", body: `{"backup_code":"BACKUP-ONE"}`, status: http.StatusBadRequest},
 		{name: "success", body: `{"code":"123456"}`, status: http.StatusOK},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h, m, audit, events := mfaManagementHandler()
-			m.verifyErr = tc.verifyErr
-			m.regen = []string{"BACKUP-ONE", "BACKUP-TWO"}
-			ctx, rec := newUserHandlerTestContext(t, http.MethodPost, "/mfa/backup-codes/regenerate", tc.body, mfaScope())
-			h.RegenerateMFABackupCodes(ctx)
-			if rec.Code != tc.status || (tc.name != "success" && (strings.Contains(rec.Body.String(), "123456") || strings.Contains(rec.Body.String(), "BACKUP-ONE"))) {
-				t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
-			}
-			if tc.name == "success" {
-				codes, ok := mfaResponseData(t, rec)["backup_codes"].([]any)
-				if !ok || len(codes) != 2 || len(audit.events) != 1 || audit.events[0].Message != "MFA backup codes regenerated" || len(events.kinds) != 0 {
-					t.Fatalf("codes=%v audit=%+v events=%+v", codes, audit.events, events.kinds)
-				}
-			} else if len(audit.events) != 0 || len(events.kinds) != 0 {
-				t.Fatal("failed regeneration emitted audit or event")
-			}
-			if tc.name == "locked code" && rec.Header().Get("Retry-After") == "" {
-				t.Fatal("locked response lacks Retry-After")
-			}
+			runMFARegenerateCase(t, tc)
 		})
+	}
+}
+
+func runMFARegenerateCase(t *testing.T, tc mfaRegenerateCase) {
+	t.Helper()
+	h, m, audit, events := mfaManagementHandler()
+	m.verifyErr = tc.verifyErr
+	m.regen = []string{"BACKUP-ONE", "BACKUP-TWO"}
+	ctx, rec := newUserHandlerTestContext(t, http.MethodPost, "/mfa/backup-codes/regenerate", tc.body, mfaScope())
+	h.RegenerateMFABackupCodes(ctx)
+	if rec.Code != tc.status || (tc.name != "success" && (strings.Contains(rec.Body.String(), "123456") || strings.Contains(rec.Body.String(), "BACKUP-ONE"))) {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	assertMFARegenerateOutcome(t, tc, rec, audit, events)
+	if tc.name == "locked code" && rec.Header().Get("Retry-After") == "" {
+		t.Fatal("locked response lacks Retry-After")
+	}
+}
+
+func assertMFARegenerateOutcome(t *testing.T, tc mfaRegenerateCase, rec *httptest.ResponseRecorder, audit *mfaAudit, events *recordedEvents) {
+	t.Helper()
+	if tc.name == "success" {
+		codes, ok := mfaResponseData(t, rec)["backup_codes"].([]any)
+		if !ok || len(codes) != 2 || len(audit.events) != 1 || audit.events[0].Message != "MFA backup codes regenerated" || len(events.kinds) != 0 {
+			t.Fatalf("codes=%v audit=%+v events=%+v", codes, audit.events, events.kinds)
+		}
+		return
+	}
+	if len(audit.events) != 0 || len(events.kinds) != 0 {
+		t.Fatal("failed regeneration emitted audit or event")
 	}
 }
 

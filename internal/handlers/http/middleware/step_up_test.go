@@ -27,18 +27,20 @@ func (s *stepUpEnrollment) Enabled(_ context.Context, userID string) (bool, erro
 	return s.enabled, s.err
 }
 
+type stepUpCase struct {
+	name          string
+	configEnabled bool
+	enrollment    *stepUpEnrollment
+	scope         domainauth.Scope
+	wantStatus    int
+	wantStepUp    bool
+	wantCalls     int
+}
+
 func TestRequireStepUpIfEnrolled(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	now := time.Now()
-	cases := []struct {
-		name          string
-		configEnabled bool
-		enrollment    *stepUpEnrollment
-		scope         domainauth.Scope
-		wantStatus    int
-		wantStepUp    bool
-		wantCalls     int
-	}{
+	cases := []stepUpCase{
 		{name: "MFA off passes", wantStatus: http.StatusNoContent},
 		{name: "not enrolled passes", configEnabled: true, enrollment: &stepUpEnrollment{}, scope: domainauth.Scope{UserID: "user-1", AAL: 1}, wantStatus: http.StatusNoContent, wantCalls: 1},
 		{name: "AAL 1 requires step up", configEnabled: true, enrollment: &stepUpEnrollment{enabled: true}, scope: domainauth.Scope{UserID: "user-1", AAL: 1, AuthTime: now}, wantStatus: http.StatusForbidden, wantStepUp: true, wantCalls: 1},
@@ -50,27 +52,37 @@ func TestRequireStepUpIfEnrolled(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			rec := httptest.NewRecorder()
-			ctx, _ := gin.CreateTestContext(rec)
-			ctx.Request = httptest.NewRequest(http.MethodGet, "/", nil)
-			ctx.Request = ctx.Request.WithContext(domainauth.WithContext(ctx.Request.Context(), tc.scope))
-			RequireStepUpIfEnrolled(tc.configEnabled, tc.enrollment, time.Minute)(ctx)
-			if !ctx.IsAborted() {
-				ctx.Status(http.StatusNoContent)
-				ctx.Writer.WriteHeaderNow()
-			}
-			if rec.Code != tc.wantStatus {
-				t.Fatalf("status = %d, want %d; body=%s", rec.Code, tc.wantStatus, rec.Body.String())
-			}
-			if tc.wantStepUp && !strings.Contains(rec.Body.String(), `"error":"step_up_required"`) {
-				t.Fatalf("step-up error is not distinguishable: %s", rec.Body.String())
-			}
-			if tc.enrollment != nil && tc.enrollment.calls != tc.wantCalls {
-				t.Fatalf("Enabled calls = %d, want %d", tc.enrollment.calls, tc.wantCalls)
-			}
-			if tc.enrollment != nil && tc.enrollment.calls > 0 && tc.enrollment.userID != "user-1" {
-				t.Fatalf("Enabled user id = %q", tc.enrollment.userID)
-			}
+			runStepUpCase(t, tc)
 		})
+	}
+}
+
+func runStepUpCase(t *testing.T, tc stepUpCase) {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	ctx, _ := gin.CreateTestContext(rec)
+	ctx.Request = httptest.NewRequest(http.MethodGet, "/", nil)
+	ctx.Request = ctx.Request.WithContext(domainauth.WithContext(ctx.Request.Context(), tc.scope))
+	RequireStepUpIfEnrolled(tc.configEnabled, tc.enrollment, time.Minute)(ctx)
+	if !ctx.IsAborted() {
+		ctx.Status(http.StatusNoContent)
+		ctx.Writer.WriteHeaderNow()
+	}
+	assertStepUpCase(t, tc, rec)
+}
+
+func assertStepUpCase(t *testing.T, tc stepUpCase, rec *httptest.ResponseRecorder) {
+	t.Helper()
+	if rec.Code != tc.wantStatus {
+		t.Fatalf("status = %d, want %d; body=%s", rec.Code, tc.wantStatus, rec.Body.String())
+	}
+	if tc.wantStepUp && !strings.Contains(rec.Body.String(), `"error":"step_up_required"`) {
+		t.Fatalf("step-up error is not distinguishable: %s", rec.Body.String())
+	}
+	if tc.enrollment != nil && tc.enrollment.calls != tc.wantCalls {
+		t.Fatalf("Enabled calls = %d, want %d", tc.enrollment.calls, tc.wantCalls)
+	}
+	if tc.enrollment != nil && tc.enrollment.calls > 0 && tc.enrollment.userID != "user-1" {
+		t.Fatalf("Enabled user id = %q", tc.enrollment.userID)
 	}
 }

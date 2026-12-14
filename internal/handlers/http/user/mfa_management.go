@@ -19,6 +19,8 @@ import (
 	httpshared "github.com/zazhedho/authkit/internal/handlers/http/shared"
 )
 
+const invalidMFARequest = "invalid request"
+
 func mfaUserID(ctx *gin.Context, logID uuid.UUID) (string, bool) {
 	userID := domainauth.FromContext(ctx.Request.Context()).UserID
 	if userID == "" {
@@ -75,7 +77,7 @@ func (h *Handler) ConfirmMFA(ctx *gin.Context) {
 		Code string `json:"code"`
 	}
 	if ctx.ShouldBindJSON(&req) != nil || req.Code == "" {
-		ctx.JSON(http.StatusBadRequest, gokit.ErrorResponse(http.StatusBadRequest, gokit.MsgInvalidRequest, logID, "invalid request"))
+		ctx.JSON(http.StatusBadRequest, gokit.ErrorResponse(http.StatusBadRequest, gokit.MsgInvalidRequest, logID, invalidMFARequest))
 		return
 	}
 	codes, err := h.MFA.Confirm(ctx.Request.Context(), userID, req.Code)
@@ -115,7 +117,7 @@ func (h *Handler) DisableMFA(ctx *gin.Context) {
 		BackupCode string `json:"backup_code"`
 	}
 	if ctx.ShouldBindJSON(&req) != nil || req.Password == "" || (req.Code == "") == (req.BackupCode == "") {
-		ctx.JSON(http.StatusBadRequest, gokit.ErrorResponse(http.StatusBadRequest, gokit.MsgInvalidRequest, logID, "invalid request"))
+		ctx.JSON(http.StatusBadRequest, gokit.ErrorResponse(http.StatusBadRequest, gokit.MsgInvalidRequest, logID, invalidMFARequest))
 		return
 	}
 	key := "disable_mfa:" + userID
@@ -164,7 +166,7 @@ func (h *Handler) RegenerateMFABackupCodes(ctx *gin.Context) {
 		Code string `json:"code"`
 	}
 	if ctx.ShouldBindJSON(&req) != nil || req.Code == "" {
-		ctx.JSON(http.StatusBadRequest, gokit.ErrorResponse(http.StatusBadRequest, gokit.MsgInvalidRequest, logID, "invalid request"))
+		ctx.JSON(http.StatusBadRequest, gokit.ErrorResponse(http.StatusBadRequest, gokit.MsgInvalidRequest, logID, invalidMFARequest))
 		return
 	}
 	if err := h.MFA.Verify(ctx.Request.Context(), userID, req.Code); err != nil {
@@ -227,7 +229,7 @@ func (h *Handler) ResetMFAByAdmin(ctx *gin.Context) {
 	ctx.JSON(http.StatusOK, gokit.Response(http.StatusOK, "success", logID, map[string]bool{"reset": true}))
 }
 
-func (h *Handler) writeMFAResetAudit(ctx *gin.Context, scope domainauth.Scope, targetID string, status, errorMessage string) {
+func (h *Handler) writeMFAResetAudit(ctx *gin.Context, scope domainauth.Scope, targetID, status, errorMessage string) {
 	h.WriteAudit(ctx, domainaudit.AuditEvent{
 		ActorUserID:  scope.ActorUserID(),
 		ActorRole:    scope.ActorRole(),
