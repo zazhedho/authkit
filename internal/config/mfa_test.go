@@ -39,15 +39,17 @@ func TestMFAEnvironment(t *testing.T) {
 	}
 }
 
+type mfaValidationCase struct {
+	name                                string
+	keys                                map[string]string
+	current                             string
+	noRedis, noMailer, noSecurityMailer bool
+	wantErr                             bool
+}
+
 func TestMFAValidation(t *testing.T) {
 	key := base64.StdEncoding.EncodeToString([]byte(strings.Repeat("a", 32)))
-	cases := []struct {
-		name                                string
-		keys                                map[string]string
-		current                             string
-		noRedis, noMailer, noSecurityMailer bool
-		wantErr                             bool
-	}{
+	cases := []mfaValidationCase{
 		{"valid", map[string]string{"one": key}, "one", false, false, false, false},
 		{"missing keys", nil, "one", false, false, false, true},
 		{"short key", map[string]string{"one": base64.StdEncoding.EncodeToString([]byte("short"))}, "one", false, false, false, true},
@@ -60,29 +62,34 @@ func TestMFAValidation(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			c := validConfig()
-			v := mfaField(t, &c)
-			v.FieldByName("Enabled").SetBool(true)
-			v.FieldByName("Keys").Set(reflect.ValueOf(tc.keys))
-			v.FieldByName("CurrentKeyID").SetString(tc.current)
-			if tc.noRedis {
-				c.Redis = nil
-			}
-			if tc.noMailer {
-				c.Mailer = nil
-			} else if !tc.noSecurityMailer {
-				c.Mailer = securityNoticeMailerTestDouble{}
-			}
-			err := c.Validate()
-			if (err != nil) != tc.wantErr {
-				t.Fatalf("Validate error = %v", err)
-			}
-			if tc.name == "mailer without security notices" && (err == nil || !strings.Contains(err.Error(), "SecurityNoticeMailer")) {
-				t.Fatalf("Validate error = %v, want a SecurityNoticeMailer requirement", err)
-			}
-			if err != nil && (strings.Contains(err.Error(), key) || strings.Contains(err.Error(), "sensitive!")) {
-				t.Fatal("error leaked key")
-			}
+			assertMFAValidationCase(t, tc, key)
 		})
+	}
+}
+
+func assertMFAValidationCase(t *testing.T, tc mfaValidationCase, key string) {
+	t.Helper()
+	c := validConfig()
+	v := mfaField(t, &c)
+	v.FieldByName("Enabled").SetBool(true)
+	v.FieldByName("Keys").Set(reflect.ValueOf(tc.keys))
+	v.FieldByName("CurrentKeyID").SetString(tc.current)
+	if tc.noRedis {
+		c.Redis = nil
+	}
+	if tc.noMailer {
+		c.Mailer = nil
+	} else if !tc.noSecurityMailer {
+		c.Mailer = securityNoticeMailerTestDouble{}
+	}
+	err := c.Validate()
+	if (err != nil) != tc.wantErr {
+		t.Fatalf("Validate error = %v", err)
+	}
+	if tc.name == "mailer without security notices" && (err == nil || !strings.Contains(err.Error(), "SecurityNoticeMailer")) {
+		t.Fatalf("Validate error = %v, want a SecurityNoticeMailer requirement", err)
+	}
+	if err != nil && (strings.Contains(err.Error(), key) || strings.Contains(err.Error(), "sensitive!")) {
+		t.Fatal("error leaked key")
 	}
 }

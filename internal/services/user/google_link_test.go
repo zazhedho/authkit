@@ -95,9 +95,9 @@ func (m *oidcCredentialsMock) Create(_ context.Context, item *domaincredential.C
 	if item.ID == "" {
 		item.ID = fmt.Sprintf("credential-%d", m.createdCount)
 	}
-	copy := *item
-	copy.Config = append([]byte(nil), item.Config...)
-	m.items[key] = copy
+	credentialCopy := *item
+	credentialCopy.Config = append([]byte(nil), item.Config...)
+	m.items[key] = credentialCopy
 	return nil
 }
 

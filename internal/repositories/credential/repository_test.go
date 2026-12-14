@@ -125,31 +125,36 @@ func TestCredentialLockedAndMissingTransitions(t *testing.T) {
 	for _, operation := range []string{"failure", "reset"} {
 		for _, exists := range []bool{true, false} {
 			t.Run(fmt.Sprintf("%s/exists=%t", operation, exists), func(t *testing.T) {
-				db, mock := testutil.NewMockDB(t)
-				mock.ExpectQuery(`UPDATE user_credentials SET failed_attempts.*RETURNING`).WillReturnRows(sqlmock.NewRows([]string{"id"}))
-				rows := sqlmock.NewRows([]string{"id"})
-				if exists {
-					rows.AddRow("id")
-				}
-				mock.ExpectQuery(`SELECT .* FROM user_credentials WHERE id`).WithArgs("id").WillReturnRows(rows)
-				repo := NewRepository(db)
-				var err error
-				if operation == "failure" {
-					_, _, err = repo.RecordFailure(t.Context(), "id")
-				} else {
-					err = repo.ResetAttempts(t.Context(), "id")
-				}
-				if exists && (!errors.Is(err, domaincredential.ErrCredentialLocked) || strings.Contains(strings.ToLower(err.Error()), "sql")) {
-					t.Fatalf("locked error = %v", err)
-				}
-				if !exists && !errors.Is(err, gorm.ErrRecordNotFound) {
-					t.Fatalf("missing error = %v", err)
-				}
-				if err := mock.ExpectationsWereMet(); err != nil {
-					t.Fatal(err)
-				}
+				assertCredentialLockedOrMissingTransition(t, operation, exists)
 			})
 		}
+	}
+}
+
+func assertCredentialLockedOrMissingTransition(t *testing.T, operation string, exists bool) {
+	t.Helper()
+	db, mock := testutil.NewMockDB(t)
+	mock.ExpectQuery(`UPDATE user_credentials SET failed_attempts.*RETURNING`).WillReturnRows(sqlmock.NewRows([]string{"id"}))
+	rows := sqlmock.NewRows([]string{"id"})
+	if exists {
+		rows.AddRow("id")
+	}
+	mock.ExpectQuery(`SELECT .* FROM user_credentials WHERE id`).WithArgs("id").WillReturnRows(rows)
+	repo := NewRepository(db)
+	var err error
+	if operation == "failure" {
+		_, _, err = repo.RecordFailure(t.Context(), "id")
+	} else {
+		err = repo.ResetAttempts(t.Context(), "id")
+	}
+	if exists && (!errors.Is(err, domaincredential.ErrCredentialLocked) || strings.Contains(strings.ToLower(err.Error()), "sql")) {
+		t.Fatalf("locked error = %v", err)
+	}
+	if !exists && !errors.Is(err, gorm.ErrRecordNotFound) {
+		t.Fatalf("missing error = %v", err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -189,12 +194,14 @@ func TestCredentialTransitionLookupDoesNotExposeDatabaseError(t *testing.T) {
 	}
 }
 
+type mfaRepositoryTransitionCase struct {
+	name, query string
+	args        []any
+	call        func(*Repository) (bool, error)
+}
+
 func TestMFARepositoryTransitions(t *testing.T) {
-	for _, tc := range []struct {
-		name, query string
-		args        []any
-		call        func(*Repository) (bool, error)
-	}{
+	for _, tc := range []mfaRepositoryTransitionCase{
 		{"confirm", `UPDATE user_credentials SET confirmed_at = CURRENT_TIMESTAMP WHERE id = .* AND confirmed_at IS NULL RETURNING id`, []any{"id"}, func(r *Repository) (bool, error) { return r.Confirm(context.Background(), "id") }},
 		{"confirm_config", `UPDATE user_credentials SET confirmed_at = CURRENT_TIMESTAMP WHERE id = .* AND confirmed_at IS NULL AND config::text = .* RETURNING id`, []any{"id", `{"old":1}`}, func(r *Repository) (bool, error) {
 			return r.ConfirmConfig(context.Background(), "id", []byte(`{"old":1}`))
@@ -209,31 +216,36 @@ func TestMFARepositoryTransitions(t *testing.T) {
 	} {
 		for _, state := range []string{"changed", "unchanged", "error"} {
 			t.Run(tc.name+"/"+state, func(t *testing.T) {
-				db, mock := testutil.NewMockDB(t)
-				expectation := mock.ExpectQuery(tc.query)
-				args := make([]driver.Value, len(tc.args))
-				for i, arg := range tc.args {
-					args[i] = arg
-				}
-				expectation.WithArgs(args...)
-				if state == "error" {
-					expectation.WillReturnError(errors.New("SELECT secret SQL"))
-				} else {
-					rows := sqlmock.NewRows([]string{"id"})
-					if state == "changed" {
-						rows.AddRow("id")
-					}
-					expectation.WillReturnRows(rows)
-				}
-				changed, err := tc.call(NewRepository(db))
-				if changed != (state == "changed") || (err != nil) != (state == "error") || (err != nil && strings.Contains(err.Error(), "SELECT")) {
-					t.Fatalf("changed=%v err=%v", changed, err)
-				}
-				if err := mock.ExpectationsWereMet(); err != nil {
-					t.Fatal(err)
-				}
+				runMFARepositoryTransition(t, tc, state)
 			})
 		}
+	}
+}
+
+func runMFARepositoryTransition(t *testing.T, tc mfaRepositoryTransitionCase, state string) {
+	t.Helper()
+	db, mock := testutil.NewMockDB(t)
+	expectation := mock.ExpectQuery(tc.query)
+	args := make([]driver.Value, len(tc.args))
+	for i, arg := range tc.args {
+		args[i] = arg
+	}
+	expectation.WithArgs(args...)
+	if state == "error" {
+		expectation.WillReturnError(errors.New("SELECT secret SQL"))
+	} else {
+		rows := sqlmock.NewRows([]string{"id"})
+		if state == "changed" {
+			rows.AddRow("id")
+		}
+		expectation.WillReturnRows(rows)
+	}
+	changed, err := tc.call(NewRepository(db))
+	if changed != (state == "changed") || (err != nil) != (state == "error") || (err != nil && strings.Contains(err.Error(), "SELECT")) {
+		t.Fatalf("changed=%v err=%v", changed, err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -284,32 +296,37 @@ type typedDeleter interface {
 func TestDeleteByUserAndTypes(t *testing.T) {
 	for _, state := range []string{"deleted", "none", "error"} {
 		t.Run(state, func(t *testing.T) {
-			db, mock := testutil.NewMockDB(t)
-			d, ok := any(NewRepository(db)).(typedDeleter)
-			if !ok {
-				t.Fatal("typed delete unavailable")
-			}
-			q := mock.ExpectExec(`DELETE FROM user_credentials WHERE user_id = .* AND type IN`).WithArgs("user", "totp", "backup_codes")
-			switch state {
-			case "error":
-				q.WillReturnError(errors.New("private SQL"))
-			case "deleted":
-				q.WillReturnResult(sqlmock.NewResult(0, 2))
-			default:
-				q.WillReturnResult(sqlmock.NewResult(0, 0))
-			}
-			n, err := d.DeleteByUserAndTypes(t.Context(), "user", "totp", "backup_codes")
-			if state == "error" {
-				if err == nil || strings.Contains(err.Error(), "private") {
-					t.Fatal(err)
-				}
-			} else if err != nil || n != int64(2*btoiRepo(state == "deleted")) {
-				t.Fatal(n, err)
-			}
-			if err := mock.ExpectationsWereMet(); err != nil {
-				t.Fatal(err)
-			}
+			runDeleteByUserState(t, state)
 		})
+	}
+}
+
+func runDeleteByUserState(t *testing.T, state string) {
+	t.Helper()
+	db, mock := testutil.NewMockDB(t)
+	d, ok := any(NewRepository(db)).(typedDeleter)
+	if !ok {
+		t.Fatal("typed delete unavailable")
+	}
+	q := mock.ExpectExec(`DELETE FROM user_credentials WHERE user_id = .* AND type IN`).WithArgs("user", "totp", "backup_codes")
+	switch state {
+	case "error":
+		q.WillReturnError(errors.New("private SQL"))
+	case "deleted":
+		q.WillReturnResult(sqlmock.NewResult(0, 2))
+	default:
+		q.WillReturnResult(sqlmock.NewResult(0, 0))
+	}
+	n, err := d.DeleteByUserAndTypes(t.Context(), "user", "totp", "backup_codes")
+	if state == "error" {
+		if err == nil || strings.Contains(err.Error(), "private") {
+			t.Fatal(err)
+		}
+	} else if err != nil || n != int64(2*btoiRepo(state == "deleted")) {
+		t.Fatal(n, err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
 	}
 }
 func btoiRepo(b bool) int {

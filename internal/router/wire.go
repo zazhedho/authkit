@@ -71,6 +71,19 @@ type Core struct {
 	AppConfig  AppConfigList
 }
 
+type optionalServices struct {
+	loginMFA          httpuser.MFAService
+	loginLimiter      ratelimit.LoginLimiter
+	identifierLimiter ratelimit.LoginLimiter
+	sessionSvc        httpuser.SessionService // stays a nil interface without Redis
+	sessionRevoker    serviceuser.SessionRevoker
+	sessionIndex      middleware.SessionIndex
+	sessionHdlr       *httpsession.Handler
+	otpSvc            httpuser.OTPService   // nil interface until Redis and a Mailer exist
+	resetSvc          httpuser.ResetService // likewise
+	verificationSvc   httpuser.VerificationService
+}
+
 // Wire builds every repository, service and handler without touching the
 // database. It is one function, not a wire.go per module, because modules share
 // services (audit, permission invalidator, sessions).
@@ -86,34 +99,11 @@ func Wire(cfg config.Config) (*Core, error) {
 	}
 
 	runner := async.New(asyncLimit, asyncTimeout)
-	var mfaService *servicemfa.Service
 	userRepo := repositoryuser.NewRepository(cfg.DB)
 	credentialRepo := repositorycredential.NewRepository(cfg.DB)
-	if cfg.MFA.Enabled {
-		if cfg.Redis == nil {
-			return nil, errors.New("authkit: MFA requires Redis")
-		}
-		keys := make(map[string][]byte, len(cfg.MFA.Keys))
-		for id, encoded := range cfg.MFA.Keys {
-			key, decodeErr := base64.StdEncoding.DecodeString(encoded)
-			if decodeErr != nil {
-				return nil, errors.New("authkit: invalid MFA key")
-			}
-			keys[id] = key
-		}
-		ring, ringErr := inframfa.NewKeyRing(keys, cfg.MFA.CurrentKeyID)
-		if ringErr != nil {
-			return nil, errors.New("authkit: invalid MFA key ring")
-		}
-		noticeMailer, _ := cfg.Mailer.(servicemfa.SecurityNoticeMailer)
-		appName := cfg.EmailAppName
-		if appName == "" {
-			appName = cfg.AppName
-		}
-		mfaService, err = servicemfa.NewService(servicemfa.Dependencies{Repository: credentialRepo, KeyRing: ring, TOTP: mfaCrypto{}, BackupCodes: mfaCrypto{}, Issuer: cfg.MFA.Issuer, Clock: time.Now, Notifier: mfaNotifier{users: userRepo, mailer: noticeMailer, appName: appName, runner: runner}, NotFound: gorm.ErrRecordNotFound, ChallengeTokens: mfaChallengeTokens{tokens}, ChallengeStore: repositorymfatoken.NewRepository(cfg.Redis), ChallengeUsers: mfaChallengeUsers{userRepo}})
-		if err != nil {
-			return nil, fmt.Errorf("authkit: MFA service: %w", err)
-		}
+	mfaService, err := newMFAService(cfg, tokens, credentialRepo, userRepo, runner)
+	if err != nil {
+		return nil, err
 	}
 	db := cfg.DB
 	blacklistRepo := repositoryauth.NewRepository(db)
@@ -132,50 +122,11 @@ func Wire(cfg config.Config) (*Core, error) {
 	eventRunner := async.New(asyncLimit, asyncTimeout)
 	delivery := newEventDelivery(eventRunner, cfg.Events)
 
-	// Without Redis: no limiters or sessions, and OTP/reset get nil deps. With
-	// Redis but no Mailer only the limiters and sessions are active.
-	var (
-		loginMFA          httpuser.MFAService
-		loginLimiter      ratelimit.LoginLimiter
-		identifierLimiter ratelimit.LoginLimiter
-		sessionSvc        httpuser.SessionService // stays a nil interface without Redis
-		sessionRevoker    serviceuser.SessionRevoker
-		sessionIndex      middleware.SessionIndex
-		sessionHdlr       *httpsession.Handler
-		otpSvc            httpuser.OTPService   // nil interface until Redis and a Mailer exist
-		resetSvc          httpuser.ResetService // likewise
-		verificationSvc   httpuser.VerificationService
-	)
-	if mfaService != nil {
-		loginMFA = mfaService
-	}
-	if cfg.Redis != nil {
-		loginLimiter = ratelimit.NewRedisLoginLimiter(cfg.Redis, cfg.Login.Limit, cfg.Login.Window, cfg.Login.BlockDuration)
-		identifierLimiter = ratelimit.NewRedisBackoffLimiter(cfg.Redis, cfg.Login.Limit, cfg.Login.Window, cfg.Login.BlockDuration)
-		sessionRepo := repositorysession.NewRepository(cfg.Redis)
-		sessions := servicesession.NewService(sessionRepo, cfg.RefreshTokenTTL)
-		sessionSvc, sessionRevoker, sessionIndex = sessions, sessions, sessionRepo
-		sessionHdlr = httpsession.New(sessions, auditSvc)
-		sessionHdlr.Events = delivery
-		if m := config.OTPSender(cfg); m != nil {
-			service := serviceotp.NewService(repositoryotp.NewRepository(cfg.Redis), m, serviceotp.Config(cfg.OTP))
-			otpSvc = service
-			if _, ok := m.(serviceotp.VerificationMailer); ok && cfg.Verification.Method == "code" {
-				verificationSvc = verificationService{code: service}
-			}
-		}
-		if m := config.ResetSender(cfg); m != nil {
-			service := servicereset.NewService(repositoryreset.NewRepository(cfg.Redis), m, servicereset.Config{TTL: cfg.Reset.TTL, Cooldown: cfg.Reset.Cooldown, RateWindow: cfg.Reset.RateWindow, RateLimit: cfg.Reset.RateLimit, Secret: cfg.Reset.Secret, URLTemplate: cfg.Reset.URLTemplate, VerifyURLTemplate: cfg.Verification.URL})
-			resetSvc = service
-			if _, ok := m.(servicereset.VerificationMailer); ok && cfg.Verification.Method == "link" {
-				verificationSvc = verificationService{link: service}
-			}
-		}
-	}
+	optional := wireOptionalServices(cfg, mfaService, userRepo, auditSvc, delivery, runner)
 
 	var emailChangeSender serviceuser.EmailVerificationSender
-	if verificationSvc != nil {
-		emailChangeSender = emailChangeVerification{service: verificationSvc, flags: appConfigSvc, key: cfg.Flags.EmailVerification}
+	if optional.verificationSvc != nil {
+		emailChangeSender = emailChangeVerification{service: optional.verificationSvc, flags: appConfigSvc, key: cfg.Flags.EmailVerification}
 	}
 	userSvc := serviceuser.NewService(userRepo, blacklistRepo, roleRepo, permissionRepo, serviceuser.Options{
 		Events:            delivery,
@@ -186,31 +137,14 @@ func Wire(cfg config.Config) (*Core, error) {
 		DefaultRole:       cfg.DefaultRole,
 		PhoneLogin:        cfg.PhoneLogin,
 		PermissionCache:   invalidator,
-		Sessions:          sessionRevoker,
+		Sessions:          optional.sessionRevoker,
 		ReservedUsernames: cfg.ReservedUsernames,
 		EmailVerification: emailChangeSender,
 	})
-	providers, err := config.ResolvedOIDCProviders(cfg)
+	oidcUserSvc, err := newOIDCLoginAdapter(cfg, userSvc)
 	if err != nil {
-		return nil, fmt.Errorf("authkit: OIDC providers: %w", err)
+		return nil, err
 	}
-	verifiers := make(map[string]oidcVerifier, len(providers))
-	linkByEmail := make(map[string]bool, len(providers))
-	for _, provider := range providers {
-		verifier, err := oidc.NewVerifier(oidcProviderForVerifier(provider), oidcHTTPClient())
-		if err != nil {
-			return nil, fmt.Errorf("authkit: OIDC provider %q: %w", provider.Name, err)
-		}
-		verifiers[provider.Name] = verifier
-		linkByEmail[provider.Name] = provider.LinkByEmail == nil || *provider.LinkByEmail
-	}
-	var replayStore oidcReplayStore
-	if cfg.Redis != nil {
-		replayStore = repositoryoidcreplay.NewRepository(cfg.Redis)
-	} else if len(providers) != 0 {
-		log.Printf("WARNING: OIDC replay protection is disabled because Redis is not configured")
-	}
-	oidcUserSvc := &oidcLoginAdapter{Service: userSvc, verifiers: verifiers, linkByEmail: linkByEmail, replayStore: replayStore}
 
 	// One cache serves permission sets and auth states.
 	cache := cachepermission.New(cfg.Redis)
@@ -222,7 +156,7 @@ func Wire(cfg config.Config) (*Core, error) {
 		PermissionCacheTTL: cfg.PermissionCacheTTL,
 		Users:              userRepo,
 		StateCache:         cache,
-		Sessions:           sessionIndex,
+		Sessions:           optional.sessionIndex,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("authkit: middleware: %w", err)
@@ -248,17 +182,17 @@ func Wire(cfg config.Config) (*Core, error) {
 			),
 			RegisterLimit: registerRateLimit(cfg),
 			AuthLimit:     authRateLimit(cfg),
-			User: httpuser.New(oidcUserSvc, sessionSvc, loginLimiter, auditSvc, httpuser.Options{
-				MFA:                 loginMFA,
+			User: httpuser.New(oidcUserSvc, optional.sessionSvc, optional.loginLimiter, auditSvc, httpuser.Options{
+				MFA:                 optional.loginMFA,
 				Events:              delivery,
 				BeforeRegister:      cfg.BeforeRegister,
 				AppConfigService:    appConfigSvc,
-				OTPService:          otpSvc,
-				ResetService:        resetSvc,
+				OTPService:          optional.otpSvc,
+				ResetService:        optional.resetSvc,
 				Tokens:              tokens,
 				Async:               runner,
-				IdentifierLimiter:   identifierLimiter,
-				VerificationService: verificationSvc,
+				IdentifierLimiter:   optional.identifierLimiter,
+				VerificationService: optional.verificationSvc,
 				Settings: httpuser.Settings{
 					RequireVerifiedEmail: cfg.Verification.RequireVerifiedEmail,
 					AppEnv:               cfg.AppEnv,
@@ -277,7 +211,108 @@ func Wire(cfg config.Config) (*Core, error) {
 			Menu:       httpmenu.New(servicemenu.NewService(menuRepo, permissionRepo), auditSvc),
 			AppConfig:  httpappconfig.New(appConfigCore, auditSvc),
 			Audit:      httpaudit.New(auditCore),
-			Session:    sessionHdlr,
+			Session:    optional.sessionHdlr,
 		},
 	}, nil
+}
+
+func newOIDCLoginAdapter(cfg config.Config, userSvc *serviceuser.Service) (*oidcLoginAdapter, error) {
+	providers, err := config.ResolvedOIDCProviders(cfg)
+	if err != nil {
+		return nil, fmt.Errorf("authkit: OIDC providers: %w", err)
+	}
+	verifiers := make(map[string]oidcVerifier, len(providers))
+	linkByEmail := make(map[string]bool, len(providers))
+	for _, provider := range providers {
+		verifier, err := oidc.NewVerifier(oidcProviderForVerifier(provider), oidcHTTPClient())
+		if err != nil {
+			return nil, fmt.Errorf("authkit: OIDC provider %q: %w", provider.Name, err)
+		}
+		verifiers[provider.Name] = verifier
+		linkByEmail[provider.Name] = provider.LinkByEmail == nil || *provider.LinkByEmail
+	}
+	var replayStore oidcReplayStore
+	if cfg.Redis != nil {
+		replayStore = repositoryoidcreplay.NewRepository(cfg.Redis)
+	} else if len(providers) != 0 {
+		log.Printf("WARNING: OIDC replay protection is disabled because Redis is not configured")
+	}
+	return &oidcLoginAdapter{Service: userSvc, verifiers: verifiers, linkByEmail: linkByEmail, replayStore: replayStore}, nil
+}
+
+func newMFAService(cfg config.Config, tokens *token.Tokens, credentialRepo *repositorycredential.Repository, userRepo *repositoryuser.Repository, runner *async.Runner) (*servicemfa.Service, error) {
+	if !cfg.MFA.Enabled {
+		return nil, nil
+	}
+	if cfg.Redis == nil {
+		return nil, errors.New("authkit: MFA requires Redis")
+	}
+	keys := make(map[string][]byte, len(cfg.MFA.Keys))
+	for id, encoded := range cfg.MFA.Keys {
+		key, err := base64.StdEncoding.DecodeString(encoded)
+		if err != nil {
+			return nil, errors.New("authkit: invalid MFA key")
+		}
+		keys[id] = key
+	}
+	ring, err := inframfa.NewKeyRing(keys, cfg.MFA.CurrentKeyID)
+	if err != nil {
+		return nil, errors.New("authkit: invalid MFA key ring")
+	}
+	noticeMailer, _ := cfg.Mailer.(servicemfa.SecurityNoticeMailer)
+	appName := cfg.EmailAppName
+	if appName == "" {
+		appName = cfg.AppName
+	}
+	service, err := servicemfa.NewService(servicemfa.Dependencies{Repository: credentialRepo, KeyRing: ring, TOTP: mfaCrypto{}, BackupCodes: mfaCrypto{}, Issuer: cfg.MFA.Issuer, Clock: time.Now, Notifier: mfaNotifier{users: userRepo, mailer: noticeMailer, appName: appName, runner: runner}, NotFound: gorm.ErrRecordNotFound, ChallengeTokens: mfaChallengeTokens{tokens}, ChallengeStore: repositorymfatoken.NewRepository(cfg.Redis), ChallengeUsers: mfaChallengeUsers{userRepo}})
+	if err != nil {
+		return nil, fmt.Errorf("authkit: MFA service: %w", err)
+	}
+	return service, nil
+}
+
+func wireOptionalServices(cfg config.Config, mfaService *servicemfa.Service, userRepo *repositoryuser.Repository, auditSvc AuditList, delivery *Delivery, runner *async.Runner) optionalServices {
+	result := optionalServices{}
+	if mfaService != nil {
+		result.loginMFA = mfaService
+	}
+	// Without Redis: no limiters or sessions, and OTP/reset get nil deps. With
+	// Redis but no Mailer only the limiters and sessions are active.
+	if cfg.Redis == nil {
+		return result
+	}
+	result.loginLimiter = ratelimit.NewRedisLoginLimiter(cfg.Redis, cfg.Login.Limit, cfg.Login.Window, cfg.Login.BlockDuration)
+	result.identifierLimiter = ratelimit.NewRedisBackoffLimiter(cfg.Redis, cfg.Login.Limit, cfg.Login.Window, cfg.Login.BlockDuration)
+	sessionRepo := repositorysession.NewRepository(cfg.Redis)
+	sessions := servicesession.NewService(sessionRepo, cfg.RefreshTokenTTL)
+	result.sessionSvc, result.sessionRevoker, result.sessionIndex = sessions, sessions, sessionRepo
+	result.sessionHdlr = httpsession.New(sessions, auditSvc)
+	result.sessionHdlr.Events = delivery
+	wireOTPService(cfg, &result)
+	wireResetService(cfg, &result)
+	return result
+}
+
+func wireOTPService(cfg config.Config, result *optionalServices) {
+	m := config.OTPSender(cfg)
+	if m == nil {
+		return
+	}
+	service := serviceotp.NewService(repositoryotp.NewRepository(cfg.Redis), m, serviceotp.Config(cfg.OTP))
+	result.otpSvc = service
+	if _, ok := m.(serviceotp.VerificationMailer); ok && cfg.Verification.Method == "code" {
+		result.verificationSvc = verificationService{code: service}
+	}
+}
+
+func wireResetService(cfg config.Config, result *optionalServices) {
+	m := config.ResetSender(cfg)
+	if m == nil {
+		return
+	}
+	service := servicereset.NewService(repositoryreset.NewRepository(cfg.Redis), m, servicereset.Config{TTL: cfg.Reset.TTL, Cooldown: cfg.Reset.Cooldown, RateWindow: cfg.Reset.RateWindow, RateLimit: cfg.Reset.RateLimit, Secret: cfg.Reset.Secret, URLTemplate: cfg.Reset.URLTemplate, VerifyURLTemplate: cfg.Verification.URL})
+	result.resetSvc = service
+	if _, ok := m.(servicereset.VerificationMailer); ok && cfg.Verification.Method == "link" {
+		result.verificationSvc = verificationService{link: service}
+	}
 }

@@ -395,41 +395,48 @@ func TestDiscoveryAndJWKSRequestsHaveTimeout(t *testing.T) {
 	}
 }
 
+type verifyAlgorithmCase struct {
+	name   string
+	method jwt.SigningMethod
+	signer any
+	kid    string
+}
+
 func TestVerifiesRS256AndES256WithRemoteJWKSHost(t *testing.T) {
 	f := newTestFixture(t, defaultProvider())
-	for _, tc := range []struct {
-		name   string
-		method jwt.SigningMethod
-		signer any
-		kid    string
-	}{
+	for _, tc := range []verifyAlgorithmCase{
 		{"RS256", jwt.SigningMethodRS256, f.rsaKey, "rsa-1"},
 		{"ES256", jwt.SigningMethodES256, f.ecKey, "ec-1"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			claims := f.claims()
-			issuedAt := time.Unix(claims["iat"].(int64), 0)
-			expiresAt := time.Unix(claims["exp"].(int64), 0)
-			identity, err := f.verifier.Verify(context.Background(), f.token(t, tc.method, tc.signer, tc.kid, claims), "nonce-1")
-			if err != nil {
-				t.Fatal(err)
-			}
-			if identity.Issuer != f.provider.Issuer || identity.Subject != "subject-1" || identity.Audience != "client-1" {
-				t.Fatalf("identity=%+v", identity)
-			}
-			if identity.Email != "jane@example.com" || !identity.EmailVerified {
-				t.Fatalf("email identity=%+v", identity)
-			}
-			if !identity.IssuedAt.Equal(issuedAt) {
-				t.Fatalf("issued at=%v", identity.IssuedAt)
-			}
-			if !identity.ExpiresAt.Equal(expiresAt) {
-				t.Fatalf("expires at=%v, want %v", identity.ExpiresAt, expiresAt)
-			}
-			if identity.AuthTime.IsZero() || identity.Name != "Jane" || identity.Picture == "" {
-				t.Fatalf("optional identity fields=%+v", identity)
-			}
+			assertVerifiedAlgorithmIdentity(t, f, tc)
 		})
+	}
+}
+
+func assertVerifiedAlgorithmIdentity(t *testing.T, f *testFixture, tc verifyAlgorithmCase) {
+	t.Helper()
+	claims := f.claims()
+	issuedAt := time.Unix(claims["iat"].(int64), 0)
+	expiresAt := time.Unix(claims["exp"].(int64), 0)
+	identity, err := f.verifier.Verify(context.Background(), f.token(t, tc.method, tc.signer, tc.kid, claims), "nonce-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if identity.Issuer != f.provider.Issuer || identity.Subject != "subject-1" || identity.Audience != "client-1" {
+		t.Fatalf("identity=%+v", identity)
+	}
+	if identity.Email != "jane@example.com" || !identity.EmailVerified {
+		t.Fatalf("email identity=%+v", identity)
+	}
+	if !identity.IssuedAt.Equal(issuedAt) {
+		t.Fatalf("issued at=%v", identity.IssuedAt)
+	}
+	if !identity.ExpiresAt.Equal(expiresAt) {
+		t.Fatalf("expires at=%v, want %v", identity.ExpiresAt, expiresAt)
+	}
+	if identity.AuthTime.IsZero() || identity.Name != "Jane" || identity.Picture == "" {
+		t.Fatalf("optional identity fields=%+v", identity)
 	}
 }
 

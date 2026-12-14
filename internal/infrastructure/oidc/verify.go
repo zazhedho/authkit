@@ -61,17 +61,25 @@ type Verifier struct {
 }
 
 func NewVerifier(provider Provider, client *http.Client) (*Verifier, error) {
+	provider, err := prepareProvider(provider)
+	if err != nil {
+		return nil, err
+	}
+	return &Verifier{provider: provider, client: secureClient(client)}, nil
+}
+
+func prepareProvider(provider Provider) (Provider, error) {
 	issuer, err := url.Parse(provider.Issuer)
 	if err != nil || issuer.Scheme != "https" || issuer.Host == "" || issuer.User != nil || issuer.RawQuery != "" || issuer.ForceQuery || strings.Contains(provider.Issuer, "#") {
-		return nil, ErrNotConfigured
+		return Provider{}, ErrNotConfigured
 	}
 	if len(provider.ClientIDs) == 0 {
-		return nil, ErrNotConfigured
+		return Provider{}, ErrNotConfigured
 	}
 	provider.ClientIDs = append([]string(nil), provider.ClientIDs...)
 	for _, clientID := range provider.ClientIDs {
 		if strings.TrimSpace(clientID) == "" {
-			return nil, ErrNotConfigured
+			return Provider{}, ErrNotConfigured
 		}
 	}
 	if len(provider.Algs) == 0 {
@@ -80,10 +88,14 @@ func NewVerifier(provider Provider, client *http.Client) (*Verifier, error) {
 		provider.Algs = append([]string(nil), provider.Algs...)
 		for _, alg := range provider.Algs {
 			if alg != "RS256" && alg != "ES256" {
-				return nil, ErrNotConfigured
+				return Provider{}, ErrNotConfigured
 			}
 		}
 	}
+	return provider, nil
+}
+
+func secureClient(client *http.Client) *http.Client {
 	if client == nil {
 		client = &http.Client{}
 	}
@@ -107,7 +119,7 @@ func NewVerifier(provider Provider, client *http.Client) (*Verifier, error) {
 		}
 		return nil
 	}
-	return &Verifier{provider: provider, client: &clientCopy}, nil
+	return &clientCopy
 }
 
 func (v *Verifier) Verify(ctx context.Context, idToken, nonce string) (Identity, error) {
@@ -143,65 +155,25 @@ func (v *Verifier) Verify(ctx context.Context, idToken, nonce string) (Identity,
 }
 
 func (v *Verifier) identity(claims jwt.MapClaims, nonce string, now time.Time) (Identity, bool) {
-	issuer, ok := claims["iss"].(string)
+	issuer, ok := identityIssuer(claims, v.provider.Issuer)
 	if !ok {
 		return Identity{}, false
 	}
-	if issuer == "accounts.google.com" && v.provider.Issuer == "https://accounts.google.com" {
-		issuer = v.provider.Issuer
-	} else if issuer != v.provider.Issuer {
+	audiences, ok := identityAudiences(claims, v.provider.ClientIDs)
+	if !ok {
 		return Identity{}, false
 	}
-	audiences, err := claims.GetAudience()
-	if err != nil || len(audiences) == 0 {
+	subject, ok := identitySubject(claims)
+	if !ok || !identityNonceMatches(claims, nonce) || !identityHostedDomainMatches(claims, v.provider.HostedDomain) {
 		return Identity{}, false
 	}
-	matched := false
-	for _, audience := range audiences {
-		matched = matched || contains(v.provider.ClientIDs, audience)
-	}
-	if !matched {
+	expiresAt, issuedAt, ok := identityTimes(claims, now)
+	if !ok {
 		return Identity{}, false
 	}
-	if len(audiences) > 1 {
-		azp, ok := claims["azp"].(string)
-		if !ok || !contains(v.provider.ClientIDs, azp) {
-			return Identity{}, false
-		}
-	}
-	subject, ok := claims["sub"].(string)
-	if !ok || subject == "" || len(subject) > 255 {
+	authTime, ok := identityAuthTime(claims)
+	if !ok {
 		return Identity{}, false
-	}
-	tokenNonce, ok := claims["nonce"].(string)
-	if !ok || subtle.ConstantTimeCompare([]byte(tokenNonce), []byte(nonce)) != 1 {
-		return Identity{}, false
-	}
-	if v.provider.HostedDomain != "" {
-		hostedDomain, ok := claims["hd"].(string)
-		if !ok || hostedDomain != v.provider.HostedDomain {
-			return Identity{}, false
-		}
-	}
-	expiresAt, err := claims.GetExpirationTime()
-	if err != nil || expiresAt == nil || !now.Before(expiresAt.Add(clockSkew)) {
-		return Identity{}, false
-	}
-	issuedAt, err := claims.GetIssuedAt()
-	if err != nil || issuedAt == nil || issuedAt.After(now.Add(clockSkew)) {
-		return Identity{}, false
-	}
-	notBefore, err := claims.GetNotBefore()
-	if err != nil || notBefore != nil && notBefore.After(now.Add(clockSkew)) {
-		return Identity{}, false
-	}
-	authTime := time.Time{}
-	if raw, exists := claims["auth_time"]; exists {
-		parsed, err := (jwt.MapClaims{"iat": raw}).GetIssuedAt()
-		if err != nil || parsed == nil {
-			return Identity{}, false
-		}
-		authTime = parsed.Time
 	}
 	email, ok := normalizedEmail(claims)
 	if !ok {
@@ -219,6 +191,84 @@ func (v *Verifier) identity(claims jwt.MapClaims, nonce string, now time.Time) (
 		AuthTime:      authTime,
 		Audience:      audiences[0],
 	}, true
+}
+
+func identityIssuer(claims jwt.MapClaims, expected string) (string, bool) {
+	issuer, ok := claims["iss"].(string)
+	if !ok {
+		return "", false
+	}
+	if issuer == "accounts.google.com" && expected == "https://accounts.google.com" {
+		return expected, true
+	}
+	return issuer, issuer == expected
+}
+
+func identityAudiences(claims jwt.MapClaims, clientIDs []string) ([]string, bool) {
+	audiences, err := claims.GetAudience()
+	if err != nil || len(audiences) == 0 {
+		return nil, false
+	}
+	matched := false
+	for _, audience := range audiences {
+		matched = matched || contains(clientIDs, audience)
+	}
+	if !matched {
+		return nil, false
+	}
+	if len(audiences) > 1 {
+		azp, ok := claims["azp"].(string)
+		if !ok || !contains(clientIDs, azp) {
+			return nil, false
+		}
+	}
+	return audiences, true
+}
+
+func identitySubject(claims jwt.MapClaims) (string, bool) {
+	subject, ok := claims["sub"].(string)
+	return subject, ok && subject != "" && len(subject) <= 255
+}
+
+func identityNonceMatches(claims jwt.MapClaims, nonce string) bool {
+	tokenNonce, ok := claims["nonce"].(string)
+	return ok && subtle.ConstantTimeCompare([]byte(tokenNonce), []byte(nonce)) == 1
+}
+
+func identityHostedDomainMatches(claims jwt.MapClaims, expected string) bool {
+	if expected == "" {
+		return true
+	}
+	hostedDomain, ok := claims["hd"].(string)
+	return ok && hostedDomain == expected
+}
+
+func identityTimes(claims jwt.MapClaims, now time.Time) (*jwt.NumericDate, *jwt.NumericDate, bool) {
+	expiresAt, err := claims.GetExpirationTime()
+	if err != nil || expiresAt == nil || !now.Before(expiresAt.Add(clockSkew)) {
+		return nil, nil, false
+	}
+	issuedAt, err := claims.GetIssuedAt()
+	if err != nil || issuedAt == nil || issuedAt.After(now.Add(clockSkew)) {
+		return nil, nil, false
+	}
+	notBefore, err := claims.GetNotBefore()
+	if err != nil || notBefore != nil && notBefore.After(now.Add(clockSkew)) {
+		return nil, nil, false
+	}
+	return expiresAt, issuedAt, true
+}
+
+func identityAuthTime(claims jwt.MapClaims) (time.Time, bool) {
+	raw, exists := claims["auth_time"]
+	if !exists {
+		return time.Time{}, true
+	}
+	parsed, err := (jwt.MapClaims{"iat": raw}).GetIssuedAt()
+	if err != nil || parsed == nil {
+		return time.Time{}, false
+	}
+	return parsed.Time, true
 }
 
 func normalizedEmail(claims jwt.MapClaims) (string, bool) {

@@ -12,13 +12,42 @@ import (
 	"testing"
 	"time"
 
+	"github.com/alicebob/miniredis/v2"
 	"github.com/golang-jwt/jwt/v5"
 
 	"github.com/zazhedho/authkit/internal/config"
+	"github.com/zazhedho/authkit/internal/infrastructure/token"
 	"github.com/zazhedho/authkit/internal/testutil"
 )
 
 func TestAssembledOIDCLogin(t *testing.T) {
+	key, provider := newAssembledOIDCProvider(t)
+	defer provider.Close()
+	previousClient := oidcHTTPClient
+	oidcHTTPClient = func() *http.Client { return provider.Client() }
+	t.Cleanup(func() { oidcHTTPClient = previousClient })
+	mr, redisClient := newMiniRedis(t)
+	mfaKey := base64.StdEncoding.EncodeToString([]byte(strings.Repeat("k", 32)))
+	linkByEmail := false
+	core, driver := newCore(t, func(cfg *config.Config) {
+		cfg.OIDC = []config.OIDCProvider{{Name: "work-id", Issuer: provider.URL, ClientIDs: []string{"client-a"}, LinkByEmail: &linkByEmail}}
+		cfg.Redis = redisClient
+		cfg.MFA = config.MFAConfig{Enabled: true, Issuer: "authkit-test", Keys: map[string]string{"active": mfaKey}, CurrentKeyID: "active"}
+		cfg.Flags.PublicRegistration = "test.public_registration"
+	})
+	driver.AddUser(testutil.User{ID: "local-user", Name: "Local User", Email: "existing@example.test", Role: "viewer"})
+	engine := mountedEngine(t, core)
+	assertOIDCLocalAccountConflict(t, engine, key, provider)
+	userID, firstIssuedAt := assertOIDCRegistrationAndReplay(t, engine, core.Tokens, key, provider)
+	assertOIDCLinkedLogin(t, engine, core.Tokens, key, provider, userID, firstIssuedAt)
+	driver.AddUser(testutil.User{ID: userID, Name: "Jane Doe", Email: "jane@example.test", Role: "viewer", MFAEnabled: true})
+	assertOIDCMFAChallenge(t, engine, mr, key, provider, firstIssuedAt)
+	assertOIDCRegistrationDisabled(t, engine, driver, key, provider, firstIssuedAt)
+	assertOIDCLoginWithoutRedis(t, key, provider, firstIssuedAt)
+}
+
+func newAssembledOIDCProvider(t *testing.T) (*rsa.PrivateKey, *httptest.Server) {
+	t.Helper()
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		t.Fatal(err)
@@ -39,35 +68,27 @@ func TestAssembledOIDCLogin(t *testing.T) {
 			http.NotFound(w, r)
 		}
 	}))
-	defer provider.Close()
-	previousClient := oidcHTTPClient
-	oidcHTTPClient = func() *http.Client { return provider.Client() }
-	t.Cleanup(func() { oidcHTTPClient = previousClient })
-	mr, redisClient := newMiniRedis(t)
-	mfaKey := base64.StdEncoding.EncodeToString([]byte(strings.Repeat("k", 32)))
-	linkByEmail := false
-	core, driver := newCore(t, func(cfg *config.Config) {
-		cfg.OIDC = []config.OIDCProvider{{Name: "work-id", Issuer: provider.URL, ClientIDs: []string{"client-a"}, LinkByEmail: &linkByEmail}}
-		cfg.Redis = redisClient
-		cfg.MFA = config.MFAConfig{Enabled: true, Issuer: "authkit-test", Keys: map[string]string{"active": mfaKey}, CurrentKeyID: "active"}
-		cfg.Flags.PublicRegistration = "test.public_registration"
-	})
-	engine := mountedEngine(t, core)
-	driver.AddUser(testutil.User{ID: "local-user", Name: "Local User", Email: "existing@example.test", Role: "viewer"})
-	localToken := assembledOIDCTokenAt(t, key, provider.URL, "sub-local", "existing@example.test", "nonce-local", time.Now().Add(-time.Second).Truncate(time.Second))
-	localLogin, _ := doJSON(engine, http.MethodPost, "/api/user/oidc/work-id/login", "", oidcLoginBody(localToken, "nonce-local"))
-	if localLogin.Code != http.StatusConflict || !strings.Contains(localLogin.Body.String(), "Account already exists. Sign in with your existing method.") {
-		t.Fatalf("existing local account login: %d %s", localLogin.Code, localLogin.Body.String())
-	}
+	return key, provider
+}
 
-	firstIssuedAt := time.Now().Add(-2 * time.Second).Truncate(time.Second)
-	firstToken := assembledOIDCTokenAt(t, key, provider.URL, "sub-1", "jane@example.test", "nonce-1", firstIssuedAt)
-	first, firstBody := doJSON(engine, http.MethodPost, "/api/user/oidc/work-id/login", "", oidcLoginBody(firstToken, "nonce-1"))
-	if first.Code != http.StatusOK || dataField(t, firstBody, "is_new_user") != true || dataField(t, firstBody, "provider") != "work-id" {
+func assertOIDCLocalAccountConflict(t *testing.T, engine http.Handler, key *rsa.PrivateKey, provider *httptest.Server) {
+	t.Helper()
+	idToken := assembledOIDCTokenAt(t, key, provider.URL, "sub-local", "existing@example.test", "nonce-local", time.Now().Add(-time.Second).Truncate(time.Second))
+	response, _ := doJSON(engine, http.MethodPost, "/api/user/oidc/work-id/login", "", oidcLoginBody(idToken, "nonce-local"))
+	if response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), "Account already exists. Sign in with your existing method.") {
+		t.Fatalf("existing local account login: %d %s", response.Code, response.Body.String())
+	}
+}
+
+func assertOIDCRegistrationAndReplay(t *testing.T, engine http.Handler, tokens *token.Tokens, key *rsa.PrivateKey, provider *httptest.Server) (string, time.Time) {
+	t.Helper()
+	issuedAt := time.Now().Add(-2 * time.Second).Truncate(time.Second)
+	idToken := assembledOIDCTokenAt(t, key, provider.URL, "sub-1", "jane@example.test", "nonce-1", issuedAt)
+	first, body := doJSON(engine, http.MethodPost, "/api/user/oidc/work-id/login", "", oidcLoginBody(idToken, "nonce-1"))
+	if first.Code != http.StatusOK || dataField(t, body, "is_new_user") != true || dataField(t, body, "provider") != "work-id" {
 		t.Fatalf("first login: %d %s", first.Code, first.Body.String())
 	}
-	access := dataField(t, firstBody, "access_token").(string)
-	claims, err := core.Tokens.Claims(access)
+	claims, err := tokens.Claims(dataField(t, body, "access_token").(string))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -75,65 +96,78 @@ func TestAssembledOIDCLogin(t *testing.T) {
 	if userID == "" {
 		t.Fatalf("access token has no user_id: %v", claims)
 	}
-
-	replayed, _ := doJSON(engine, http.MethodPost, "/api/user/oidc/work-id/login", "", oidcLoginBody(firstToken, "nonce-1"))
+	replayed, _ := doJSON(engine, http.MethodPost, "/api/user/oidc/work-id/login", "", oidcLoginBody(idToken, "nonce-1"))
 	if replayed.Code != http.StatusUnauthorized || !strings.Contains(replayed.Body.String(), "Invalid OIDC token.") {
 		t.Fatalf("replayed token: %d %s", replayed.Code, replayed.Body.String())
 	}
-	secondIssuedAt := firstIssuedAt.Add(time.Second)
-	secondToken := assembledOIDCTokenAt(t, key, provider.URL, "sub-1", "jane@example.test", "nonce-2", secondIssuedAt)
-	second, secondBody := doJSON(engine, http.MethodPost, "/api/user/oidc/work-id/login", "", oidcLoginBody(secondToken, "nonce-2"))
-	if second.Code != http.StatusOK || dataField(t, secondBody, "is_new_user") != false {
-		t.Fatalf("linked login: %d %s", second.Code, second.Body.String())
-	}
-	secondClaims, err := core.Tokens.Claims(dataField(t, secondBody, "access_token").(string))
-	if err != nil || secondClaims["user_id"] != userID {
-		t.Fatalf("linked user = %v, err = %v; want %s", secondClaims, err, userID)
-	}
+	return userID, issuedAt
+}
 
-	wrongNonceToken := assembledOIDCTokenAt(t, key, provider.URL, "sub-1", "jane@example.test", "nonce-wrong", secondIssuedAt.Add(time.Second))
-	wrongNonce, _ := doJSON(engine, http.MethodPost, "/api/user/oidc/work-id/login", "", oidcLoginBody(wrongNonceToken, "wrong"))
+func assertOIDCLinkedLogin(t *testing.T, engine http.Handler, tokens *token.Tokens, key *rsa.PrivateKey, provider *httptest.Server, userID string, issuedAt time.Time) {
+	t.Helper()
+	linkedAt := issuedAt.Add(time.Second)
+	idToken := assembledOIDCTokenAt(t, key, provider.URL, "sub-1", "jane@example.test", "nonce-2", linkedAt)
+	response, body := doJSON(engine, http.MethodPost, "/api/user/oidc/work-id/login", "", oidcLoginBody(idToken, "nonce-2"))
+	if response.Code != http.StatusOK || dataField(t, body, "is_new_user") != false {
+		t.Fatalf("linked login: %d %s", response.Code, response.Body.String())
+	}
+	claims, err := tokens.Claims(dataField(t, body, "access_token").(string))
+	if err != nil || claims["user_id"] != userID {
+		t.Fatalf("linked user = %v, err = %v; want %s", claims, err, userID)
+	}
+	wrongToken := assembledOIDCTokenAt(t, key, provider.URL, "sub-1", "jane@example.test", "nonce-wrong", linkedAt.Add(time.Second))
+	wrongNonce, _ := doJSON(engine, http.MethodPost, "/api/user/oidc/work-id/login", "", oidcLoginBody(wrongToken, "wrong"))
 	if wrongNonce.Code != http.StatusUnauthorized {
 		t.Fatalf("wrong nonce status = %d, want 401: %s", wrongNonce.Code, wrongNonce.Body.String())
 	}
+}
 
-	sessionKeys := func() int {
-		n := 0
-		for _, redisKey := range mr.Keys() {
-			if strings.HasPrefix(redisKey, "session:") {
-				n++
-			}
-		}
-		return n
+func assertOIDCMFAChallenge(t *testing.T, engine http.Handler, redis *miniredis.Miniredis, key *rsa.PrivateKey, provider *httptest.Server, issuedAt time.Time) {
+	t.Helper()
+	sessionsBefore := oidcSessionKeyCount(redis)
+	idToken := assembledOIDCTokenAt(t, key, provider.URL, "sub-1", "jane@example.test", "nonce-mfa", issuedAt.Add(3*time.Second))
+	response, body := doJSON(engine, http.MethodPost, "/api/user/oidc/work-id/login", "", oidcLoginBody(idToken, "nonce-mfa"))
+	if response.Code != http.StatusForbidden || !strings.Contains(response.Body.String(), "mfa_required") {
+		t.Fatalf("MFA login: %d %s", response.Code, response.Body.String())
 	}
-	sessionsBefore := sessionKeys()
-	driver.AddUser(testutil.User{ID: userID, Name: "Jane Doe", Email: "jane@example.test", Role: "viewer", MFAEnabled: true})
-	mfaToken := assembledOIDCTokenAt(t, key, provider.URL, "sub-1", "jane@example.test", "nonce-mfa", secondIssuedAt.Add(2*time.Second))
-	mfaRec, mfaBody := doJSON(engine, http.MethodPost, "/api/user/oidc/work-id/login", "", oidcLoginBody(mfaToken, "nonce-mfa"))
-	if mfaRec.Code != http.StatusForbidden || !strings.Contains(mfaRec.Body.String(), "mfa_required") {
-		t.Fatalf("MFA login: %d %s", mfaRec.Code, mfaRec.Body.String())
+	data := body["data"].(map[string]any)
+	if data["access_token"] != nil || data["refresh_token"] != nil || data["mfa_token"] == nil {
+		t.Fatalf("MFA response data = %v", data)
 	}
-	mfaData := mfaBody["data"].(map[string]any)
-	if mfaData["access_token"] != nil || mfaData["refresh_token"] != nil || mfaData["mfa_token"] == nil {
-		t.Fatalf("MFA response data = %v", mfaData)
-	}
-	if got := sessionKeys(); got != sessionsBefore {
+	if got := oidcSessionKeyCount(redis); got != sessionsBefore {
 		t.Fatalf("MFA login changed session keys: %d -> %d", sessionsBefore, got)
 	}
-	driver.SetConfig("test.public_registration", "false")
-	newIdentity := assembledOIDCTokenAt(t, key, provider.URL, "sub-2", "new@example.test", "nonce-3", secondIssuedAt.Add(3*time.Second))
-	disabled, _ := doJSON(engine, http.MethodPost, "/api/user/oidc/work-id/login", "", oidcLoginBody(newIdentity, "nonce-3"))
-	if disabled.Code != http.StatusForbidden {
-		t.Fatalf("disabled registration status = %d, want 403: %s", disabled.Code, disabled.Body.String())
-	}
+}
 
-	withoutRedis, _ := newCore(t, func(cfg *config.Config) {
+func oidcSessionKeyCount(redis *miniredis.Miniredis) int {
+	count := 0
+	for _, key := range redis.Keys() {
+		if strings.HasPrefix(key, "session:") {
+			count++
+		}
+	}
+	return count
+}
+
+func assertOIDCRegistrationDisabled(t *testing.T, engine http.Handler, driver *testutil.Driver, key *rsa.PrivateKey, provider *httptest.Server, issuedAt time.Time) {
+	t.Helper()
+	driver.SetConfig("test.public_registration", "false")
+	idToken := assembledOIDCTokenAt(t, key, provider.URL, "sub-2", "new@example.test", "nonce-3", issuedAt.Add(4*time.Second))
+	response, _ := doJSON(engine, http.MethodPost, "/api/user/oidc/work-id/login", "", oidcLoginBody(idToken, "nonce-3"))
+	if response.Code != http.StatusForbidden {
+		t.Fatalf("disabled registration status = %d, want 403: %s", response.Code, response.Body.String())
+	}
+}
+
+func assertOIDCLoginWithoutRedis(t *testing.T, key *rsa.PrivateKey, provider *httptest.Server, issuedAt time.Time) {
+	t.Helper()
+	core, _ := newCore(t, func(cfg *config.Config) {
 		cfg.OIDC = []config.OIDCProvider{{Name: "work-id", Issuer: provider.URL, ClientIDs: []string{"client-a"}}}
 	})
-	noRedisToken := assembledOIDCTokenAt(t, key, provider.URL, "sub-no-redis", "no-redis@example.test", "nonce-no-redis", secondIssuedAt.Add(4*time.Second))
-	noRedisLogin, _ := doJSON(mountedEngine(t, withoutRedis), http.MethodPost, "/api/user/oidc/work-id/login", "", oidcLoginBody(noRedisToken, "nonce-no-redis"))
-	if noRedisLogin.Code != http.StatusOK {
-		t.Fatalf("OIDC without Redis status=%d body=%s", noRedisLogin.Code, noRedisLogin.Body.String())
+	idToken := assembledOIDCTokenAt(t, key, provider.URL, "sub-no-redis", "no-redis@example.test", "nonce-no-redis", issuedAt.Add(5*time.Second))
+	response, _ := doJSON(mountedEngine(t, core), http.MethodPost, "/api/user/oidc/work-id/login", "", oidcLoginBody(idToken, "nonce-no-redis"))
+	if response.Code != http.StatusOK {
+		t.Fatalf("OIDC without Redis status=%d body=%s", response.Code, response.Body.String())
 	}
 }
 

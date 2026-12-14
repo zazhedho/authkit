@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"strings"
 	"testing"
@@ -37,45 +38,52 @@ type loginMFADouble struct {
 	authTime  time.Time
 }
 
+type loginMFAFailureCase struct {
+	name                string
+	enabled             bool
+	lookupErr, issueErr error
+	want                int
+}
+
 func TestLoginMFAFailuresCloseAndNonMFAProceeds(t *testing.T) {
-	for _, tc := range []struct {
-		name                string
-		enabled             bool
-		lookupErr, issueErr error
-		want                int
-	}{
+	for _, tc := range []loginMFAFailureCase{
 		{"lookup failure", false, errors.New("private lookup detail"), nil, http.StatusInternalServerError},
 		{"issue failure", true, nil, errors.New("private issue detail"), http.StatusInternalServerError},
 		{"not enabled", false, nil, nil, http.StatusOK},
 	} {
 		for _, google := range []bool{false, true} {
 			t.Run(tc.name+map[bool]string{false: " password", true: " google"}[google], func(t *testing.T) {
-				h := newUserHandlerForTest()
-				svc := &mfaLoginService{userServiceTestDouble: h.Service.(*userServiceTestDouble)}
-				h.Service = svc
-				h.MFA = &loginMFADouble{enabled: tc.enabled, lookupErr: tc.lookupErr, issueErr: tc.issueErr}
-				tokens := &countedLoginTokens{TokenIssuer: h.Tokens}
-				h.Tokens = tokens
-				sessions := &sessionServiceUserHandlerTestDouble{}
-				h.SessionSvc = sessions
-				body := `{"identifier":"jane@example.com","password":"secret123"}`
-				if google {
-					body = `{"id_token":"dummy","nonce":"n-1"}`
-				}
-				ctx, rec := newUserHandlerTestContext(t, http.MethodPost, "/login", body, nil)
-				if google {
-					h.GoogleLogin(ctx)
-				} else {
-					h.Login(ctx)
-				}
-				if rec.Code != tc.want || strings.Contains(rec.Body.String(), "private") {
-					t.Fatalf("status=%d want=%d", rec.Code, tc.want)
-				}
-				if tc.want != http.StatusOK && (svc.generated != 0 || tokens.generated != 0 || sessions.createdAccess != "" || sessions.createdRefresh != "" || len(rec.Header().Values("Set-Cookie")) != 0) {
-					t.Fatal("tokens, session or cookie created")
-				}
+				runLoginMFAFailureCase(t, tc, google)
 			})
 		}
+	}
+}
+
+func runLoginMFAFailureCase(t *testing.T, tc loginMFAFailureCase, google bool) {
+	t.Helper()
+	h := newUserHandlerForTest()
+	svc := &mfaLoginService{userServiceTestDouble: h.Service.(*userServiceTestDouble)}
+	h.Service = svc
+	h.MFA = &loginMFADouble{enabled: tc.enabled, lookupErr: tc.lookupErr, issueErr: tc.issueErr}
+	tokens := &countedLoginTokens{TokenIssuer: h.Tokens}
+	h.Tokens = tokens
+	sessions := &sessionServiceUserHandlerTestDouble{}
+	h.SessionSvc = sessions
+	body := `{"identifier":"jane@example.com","password":"secret123"}`
+	if google {
+		body = `{"id_token":"dummy","nonce":"n-1"}`
+	}
+	ctx, rec := newUserHandlerTestContext(t, http.MethodPost, "/login", body, nil)
+	if google {
+		h.GoogleLogin(ctx)
+	} else {
+		h.Login(ctx)
+	}
+	if rec.Code != tc.want || strings.Contains(rec.Body.String(), "private") {
+		t.Fatalf("status=%d want=%d", rec.Code, tc.want)
+	}
+	if tc.want != http.StatusOK && (svc.generated != 0 || tokens.generated != 0 || sessions.createdAccess != "" || sessions.createdRefresh != "" || len(rec.Header().Values("Set-Cookie")) != 0) {
+		t.Fatal("tokens, session or cookie created")
 	}
 }
 
@@ -232,14 +240,25 @@ func (s *mfaUserDouble) GetUserByID(ctx context.Context, id string) (domainuser.
 	return s.userServiceTestDouble.GetUserByID(ctx, id)
 }
 
+type loginMFACompletionCase struct {
+	name, body                        string
+	redeemErr, verifyErr, completeErr error
+	status                            int
+	calls                             []string
+	method                            string
+}
+
+type loginMFACompletionState struct {
+	m        *mfaCompletionDouble
+	users    *mfaUserDouble
+	sessions *mfaSessionDouble
+	events   *recordedEvents
+	tokens   *countedLoginTokens
+	audit    *mfaAudit
+}
+
 func TestLoginMFACompletion(t *testing.T) {
-	for _, tc := range []struct {
-		name, body                        string
-		redeemErr, verifyErr, completeErr error
-		status                            int
-		calls                             []string
-		method                            string
-	}{
+	for _, tc := range []loginMFACompletionCase{
 		{"invalid challenge", `{"mfa_token":"challenge","code":"123456"}`, errors.New("private"), nil, nil, 401, []string{"redeem"}, ""},
 		{"wrong code", `{"mfa_token":"challenge","code":"123456"}`, nil, domainmfa.ErrInvalidCode, nil, 401, []string{"redeem", "lookup", "verify"}, ""},
 		{"locked", `{"mfa_token":"challenge","code":"123456"}`, nil, &domainmfa.LockedError{RetryAfter: time.Now().Add(time.Minute)}, nil, 429, []string{"redeem", "lookup", "verify"}, ""},
@@ -251,57 +270,84 @@ func TestLoginMFACompletion(t *testing.T) {
 		{"backup", `{"mfa_token":"challenge","backup_code":"backup"}`, nil, nil, nil, 200, []string{"redeem", "lookup", "backup", "complete"}, "backup_code"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h := newUserHandlerForTest()
-			m := &mfaCompletionDouble{challenge: domainmfa.Challenge{UserID: "user-1", AMR: []string{"pwd"}}, redeemErr: tc.redeemErr, verifyErr: tc.verifyErr, completeErr: tc.completeErr}
-			h.MFA = m
-			users := &mfaUserDouble{userServiceTestDouble: h.Service.(*userServiceTestDouble), trace: &m.calls}
-			h.Service = users
-			sessions := &mfaSessionDouble{}
-			h.SessionSvc = sessions
-			events := &recordedEvents{}
-			h.Events = events
-			tokens := &countedLoginTokens{TokenIssuer: h.Tokens}
-			h.Tokens = tokens
-			audit := &mfaAudit{}
-			h.AuditWriter.Service = audit
-			ctx, rec := newUserHandlerTestContext(t, http.MethodPost, "/login/mfa", tc.body, nil)
-			method := reflect.ValueOf(h).MethodByName("LoginMFA")
-			if !method.IsValid() {
-				t.Fatal("MFA login handler missing")
-			}
-			method.Call([]reflect.Value{reflect.ValueOf(ctx)})
-			if rec.Code != tc.status {
-				t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
-			}
-			if !reflect.DeepEqual(m.calls, tc.calls) {
-				t.Fatalf("calls=%v want=%v", m.calls, tc.calls)
-			}
-			if tc.name == "invalid challenge" && users.calls != 0 {
-				t.Fatal("user lookup after invalid challenge")
-			}
-			if strings.Contains(rec.Body.String(), "private") || strings.Contains(rec.Body.String(), "123456") || strings.Contains(rec.Body.String(), "challenge") {
-				t.Fatal("secret exposed")
-			}
-			if tc.status == 429 && rec.Header().Get("Retry-After") == "" {
-				t.Fatal("missing Retry-After")
-			}
-			if tc.status != 200 {
-				if tokens.generated != 0 || sessions.createdAccess != "" || len(events.kinds) != 0 {
-					t.Fatal("failure created token, session or event")
-				}
-				return
-			}
-			if sessions.aal != 2 || sessions.createdRefresh == "" || len(events.kinds) != 1 || events.kinds[0] != domainuser.Login || len(audit.events) != 1 || audit.events[0].Message != "MFA login" {
-				t.Fatal("incorrect session, event or audit")
-			}
-			claims, err := tokens.Claims(sessions.createdAccess)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if !reflect.DeepEqual(claims["amr"], []any{"pwd", "mfa", tc.method}) {
-				t.Fatalf("amr=%v", claims["amr"])
-			}
+			runLoginMFACompletionCase(t, tc)
 		})
+	}
+}
+
+func runLoginMFACompletionCase(t *testing.T, tc loginMFACompletionCase) {
+	t.Helper()
+	h := newUserHandlerForTest()
+	state := loginMFACompletionState{
+		m:        &mfaCompletionDouble{challenge: domainmfa.Challenge{UserID: "user-1", AMR: []string{"pwd"}}, redeemErr: tc.redeemErr, verifyErr: tc.verifyErr, completeErr: tc.completeErr},
+		sessions: &mfaSessionDouble{},
+		events:   &recordedEvents{},
+		tokens:   &countedLoginTokens{TokenIssuer: h.Tokens},
+		audit:    &mfaAudit{},
+	}
+	h.MFA = state.m
+	state.users = &mfaUserDouble{userServiceTestDouble: h.Service.(*userServiceTestDouble), trace: &state.m.calls}
+	h.Service = state.users
+	h.SessionSvc = state.sessions
+	h.Events = state.events
+	h.Tokens = state.tokens
+	h.AuditWriter.Service = state.audit
+	ctx, rec := newUserHandlerTestContext(t, http.MethodPost, "/login/mfa", tc.body, nil)
+	invokeLoginMFA(t, h, ctx)
+	assertLoginMFACompletionResponse(t, tc, state, rec)
+	if tc.status != http.StatusOK {
+		assertLoginMFACompletionFailure(t, state)
+		return
+	}
+	assertLoginMFACompletionSuccess(t, tc, state)
+}
+
+func invokeLoginMFA(t *testing.T, h *Handler, ctx *gin.Context) {
+	t.Helper()
+	method := reflect.ValueOf(h).MethodByName("LoginMFA")
+	if !method.IsValid() {
+		t.Fatal("MFA login handler missing")
+	}
+	method.Call([]reflect.Value{reflect.ValueOf(ctx)})
+}
+
+func assertLoginMFACompletionResponse(t *testing.T, tc loginMFACompletionCase, state loginMFACompletionState, rec *httptest.ResponseRecorder) {
+	t.Helper()
+	if rec.Code != tc.status {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if !reflect.DeepEqual(state.m.calls, tc.calls) {
+		t.Fatalf("calls=%v want=%v", state.m.calls, tc.calls)
+	}
+	if tc.name == "invalid challenge" && state.users.calls != 0 {
+		t.Fatal("user lookup after invalid challenge")
+	}
+	if strings.Contains(rec.Body.String(), "private") || strings.Contains(rec.Body.String(), "123456") || strings.Contains(rec.Body.String(), "challenge") {
+		t.Fatal("secret exposed")
+	}
+	if tc.status == http.StatusTooManyRequests && rec.Header().Get("Retry-After") == "" {
+		t.Fatal("missing Retry-After")
+	}
+}
+
+func assertLoginMFACompletionFailure(t *testing.T, state loginMFACompletionState) {
+	t.Helper()
+	if state.tokens.generated != 0 || state.sessions.createdAccess != "" || len(state.events.kinds) != 0 {
+		t.Fatal("failure created token, session or event")
+	}
+}
+
+func assertLoginMFACompletionSuccess(t *testing.T, tc loginMFACompletionCase, state loginMFACompletionState) {
+	t.Helper()
+	if state.sessions.aal != 2 || state.sessions.createdRefresh == "" || len(state.events.kinds) != 1 || state.events.kinds[0] != domainuser.Login || len(state.audit.events) != 1 || state.audit.events[0].Message != "MFA login" {
+		t.Fatal("incorrect session, event or audit")
+	}
+	claims, err := state.tokens.Claims(state.sessions.createdAccess)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(claims["amr"], []any{"pwd", "mfa", tc.method}) {
+		t.Fatalf("amr=%v", claims["amr"])
 	}
 }
 

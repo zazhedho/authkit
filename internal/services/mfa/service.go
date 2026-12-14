@@ -107,46 +107,75 @@ func (s *Service) Enabled(ctx context.Context, user string) (bool, error) {
 	return c.ConfirmedAt != nil, nil
 }
 func (s *Service) Confirm(ctx context.Context, user, code string) ([]string, error) {
+	c, err := s.unconfirmedCredential(ctx, user)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.verifyConfirmationCode(ctx, user, c, code); err != nil {
+		return nil, err
+	}
+	codes, err := s.replaceBackupCodes(ctx, user, c)
+	if err != nil {
+		return nil, err
+	}
+	if s.deps.Notifier != nil {
+		s.deps.Notifier.Enabled(ctx, user)
+	}
+	return codes, nil
+}
+
+func (s *Service) unconfirmedCredential(ctx context.Context, user string) (domaincredential.Credential, error) {
 	c, err := s.deps.Repository.GetByUserAndType(ctx, user, "totp")
 	if errors.Is(err, s.deps.NotFound) {
-		return nil, domainmfa.ErrMFANotEnabled
+		return c, domainmfa.ErrMFANotEnabled
 	}
 	if err != nil {
-		return nil, domainmfa.ErrOperation
+		return c, domainmfa.ErrOperation
 	}
 	if c.ConfirmedAt != nil {
-		return nil, domainmfa.ErrMFAAlreadyEnabled
+		return c, domainmfa.ErrMFAAlreadyEnabled
 	}
+	return c, nil
+}
+
+func (s *Service) verifyConfirmationCode(ctx context.Context, user string, c domaincredential.Credential, code string) error {
 	now := s.deps.Clock()
 	if c.LockedUntil != nil && c.LockedUntil.After(now) {
-		return nil, &domainmfa.LockedError{RetryAfter: *c.LockedUntil}
+		return &domainmfa.LockedError{RetryAfter: *c.LockedUntil}
 	}
 	var cfg secretConfig
 	if json.Unmarshal(c.Config, &cfg) != nil || cfg.Sealed == "" {
-		return nil, domainmfa.ErrOperation
+		return domainmfa.ErrOperation
 	}
 	secret, _, err := s.deps.KeyRing.Open(cfg.Sealed, aad(user))
 	if err != nil {
-		return nil, domainmfa.ErrOperation
+		return domainmfa.ErrOperation
 	}
 	step, valid := s.deps.TOTP.Verify(secret, code, now)
 	if !valid {
-		_, _, err = s.deps.Repository.RecordFailure(ctx, c.ID)
-		if err != nil {
-			return nil, domainmfa.ErrOperation
-		}
-		return nil, domainmfa.ErrInvalidCode
+		return s.recordConfirmationFailure(ctx, c.ID)
 	}
 	advanced, err := s.deps.Repository.AdvanceStep(ctx, c.ID, step)
 	if err != nil {
-		return nil, domainmfa.ErrOperation
+		return domainmfa.ErrOperation
 	}
 	if !advanced {
-		return nil, domainmfa.ErrInvalidCode
+		return domainmfa.ErrInvalidCode
 	}
 	if s.deps.Repository.ResetAttempts(ctx, c.ID) != nil {
-		return nil, domainmfa.ErrOperation
+		return domainmfa.ErrOperation
 	}
+	return nil
+}
+
+func (s *Service) recordConfirmationFailure(ctx context.Context, credentialID string) error {
+	if _, _, err := s.deps.Repository.RecordFailure(ctx, credentialID); err != nil {
+		return domainmfa.ErrOperation
+	}
+	return domainmfa.ErrInvalidCode
+}
+
+func (s *Service) replaceBackupCodes(ctx context.Context, user string, c domaincredential.Credential) ([]string, error) {
 	codes, hashes, err := s.deps.BackupCodes.GenerateBackupCodes(10)
 	if err != nil || len(codes) != 10 || len(hashes) != 10 {
 		return nil, domainmfa.ErrOperation
@@ -171,9 +200,6 @@ func (s *Service) Confirm(ctx context.Context, user, code string) ([]string, err
 	if err != nil || !ok {
 		_ = s.deps.Repository.Delete(context.WithoutCancel(ctx), backup.ID)
 		return nil, domainmfa.ErrOperation
-	}
-	if s.deps.Notifier != nil {
-		s.deps.Notifier.Enabled(ctx, user)
 	}
 	return codes, nil
 }
@@ -240,15 +266,25 @@ func (s *Service) Verify(ctx context.Context, user, code string) error {
 	if s.deps.Repository.MarkUsed(ctx, c.ID) != nil {
 		return domainmfa.ErrOperation
 	}
-	if s.deps.KeyRing.NeedsRotation(keyID) {
-		if sealed, e := s.deps.KeyRing.Seal(secret, aad(user)); e == nil {
-			if next, e := json.Marshal(secretConfig{Sealed: sealed}); e == nil {
-				_, _ = s.deps.Repository.ReplaceConfig(ctx, c.ID, c.Config, next)
-			}
-		}
-	}
+	s.rotateTOTPKey(ctx, user, c, secret, keyID)
 	return nil
 }
+
+func (s *Service) rotateTOTPKey(ctx context.Context, user string, c domaincredential.Credential, secret []byte, keyID string) {
+	if !s.deps.KeyRing.NeedsRotation(keyID) {
+		return
+	}
+	sealed, err := s.deps.KeyRing.Seal(secret, aad(user))
+	if err != nil {
+		return
+	}
+	next, err := json.Marshal(secretConfig{Sealed: sealed})
+	if err != nil {
+		return
+	}
+	_, _ = s.deps.Repository.ReplaceConfig(ctx, c.ID, c.Config, next)
+}
+
 func (s *Service) VerifyBackup(ctx context.Context, user, code string) error {
 	c, err := s.loginCredential(ctx, user)
 	if err != nil {

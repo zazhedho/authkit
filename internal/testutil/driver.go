@@ -213,34 +213,46 @@ func valueString(value any) string {
 
 func (d *Driver) replyStoredCredential(query string, args []driver.NamedValue) fakeResult {
 	if strings.Contains(query, "where type =") && strings.Contains(query, "identifier =") {
-		credential, ok := d.credentials[valueString(args[0].Value)+"|"+valueString(args[1].Value)]
-		if ok {
-			return credentialResult(credential)
-		}
-		return fakeResult{}
+		return d.replyCredentialByIdentifier(args)
 	}
 	if strings.Contains(query, "where user_id =") && strings.Contains(query, "type =") {
-		userID, kind := valueString(args[0].Value), valueString(args[1].Value)
-		for _, credential := range d.credentials {
-			if credential.userID == userID && credential.kind == kind {
-				return credentialResult(credential)
-			}
-		}
-		if user := d.users[userID]; user != nil && user.MFAEnabled && kind == "totp" {
-			return fakeResult{cols: credentialColumns(), rows: [][]driver.Value{{"credential", userID, "totp", "", []byte("{}"), "", time.Now(), nil}}}
-		}
-		return fakeResult{}
+		return d.replyCredentialByUserAndType(args)
 	}
 	if strings.Contains(query, "where user_id =") {
-		var rows [][]driver.Value
-		for _, credential := range d.credentials {
-			if credential.userID == valueString(args[0].Value) {
-				rows = append(rows, credentialValues(credential))
-			}
-		}
-		return fakeResult{cols: credentialColumns(), rows: rows}
+		return d.replyCredentialsByUser(args)
 	}
 	return fakeResult{}
+}
+
+func (d *Driver) replyCredentialByIdentifier(args []driver.NamedValue) fakeResult {
+	credential, ok := d.credentials[valueString(args[0].Value)+"|"+valueString(args[1].Value)]
+	if !ok {
+		return fakeResult{}
+	}
+	return credentialResult(credential)
+}
+
+func (d *Driver) replyCredentialByUserAndType(args []driver.NamedValue) fakeResult {
+	userID, kind := valueString(args[0].Value), valueString(args[1].Value)
+	for _, credential := range d.credentials {
+		if credential.userID == userID && credential.kind == kind {
+			return credentialResult(credential)
+		}
+	}
+	if user := d.users[userID]; user != nil && user.MFAEnabled && kind == "totp" {
+		return fakeResult{cols: credentialColumns(), rows: [][]driver.Value{{"credential", userID, "totp", "", []byte("{}"), "", time.Now(), nil}}}
+	}
+	return fakeResult{}
+}
+
+func (d *Driver) replyCredentialsByUser(args []driver.NamedValue) fakeResult {
+	var rows [][]driver.Value
+	for _, credential := range d.credentials {
+		if credential.userID == valueString(args[0].Value) {
+			rows = append(rows, credentialValues(credential))
+		}
+	}
+	return fakeResult{cols: credentialColumns(), rows: rows}
 }
 
 func credentialColumns() []string {

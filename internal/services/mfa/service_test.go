@@ -642,29 +642,34 @@ func final(t *testing.T, s *Service) finalService {
 func TestRegenerateBackupCodes(t *testing.T) {
 	for _, missing := range []bool{false, true} {
 		t.Run(fmt.Sprint("missing_backup=", missing), func(t *testing.T) {
-			s, r, _ := confirmedFixture(t)
-			ctx := context.Background()
-			old, _ := r.GetByUserAndType(ctx, "user", "backup_codes")
-			if missing {
-				_ = r.Delete(ctx, old.ID)
-			} else {
-				old.Config = []byte(`{"hashes":["old"]}`)
-				r.items[old.ID] = old
-			}
-			codes, err := final(t, s).RegenerateBackupCodes(ctx, "user")
-			if err != nil || len(codes) != 10 {
-				t.Fatalf("codes count=%d error=%v", len(codes), err)
-			}
-			b, err := r.GetByUserAndType(ctx, "user", "backup_codes")
-			var cfg backupConfig
-			if err != nil || json.Unmarshal(b.Config, &cfg) != nil || len(cfg.Hashes) != 10 || cfg.Hashes[0] != "hash0" {
-				t.Fatal("backup not replaced", err)
-			}
-			n := s.deps.Notifier.(*fakeNotifier)
-			if n.regenerated != 1 || n.enabled != 1 {
-				t.Fatal("wrong notifications")
-			}
+			assertBackupCodeRegeneration(t, missing)
 		})
+	}
+}
+
+func assertBackupCodeRegeneration(t *testing.T, missing bool) {
+	t.Helper()
+	s, r, _ := confirmedFixture(t)
+	ctx := context.Background()
+	old, _ := r.GetByUserAndType(ctx, "user", "backup_codes")
+	if missing {
+		_ = r.Delete(ctx, old.ID)
+	} else {
+		old.Config = []byte(`{"hashes":["old"]}`)
+		r.items[old.ID] = old
+	}
+	codes, err := final(t, s).RegenerateBackupCodes(ctx, "user")
+	if err != nil || len(codes) != 10 {
+		t.Fatalf("codes count=%d error=%v", len(codes), err)
+	}
+	b, err := r.GetByUserAndType(ctx, "user", "backup_codes")
+	var cfg backupConfig
+	if err != nil || json.Unmarshal(b.Config, &cfg) != nil || len(cfg.Hashes) != 10 || cfg.Hashes[0] != "hash0" {
+		t.Fatal("backup not replaced", err)
+	}
+	n := s.deps.Notifier.(*fakeNotifier)
+	if n.regenerated != 1 || n.enabled != 1 {
+		t.Fatal("wrong notifications")
 	}
 }
 func TestRegenerateRequiresConfirmed(t *testing.T) {
@@ -688,39 +693,54 @@ func TestRegenerateCASFailure(t *testing.T) {
 func TestDisableAndResetPreserveOtherCredentials(t *testing.T) {
 	for _, action := range []string{"disable", "reset"} {
 		t.Run(action, func(t *testing.T) {
-			s, r, _ := confirmedFixture(t)
-			ctx := context.Background()
-			for _, c := range []*domaincredential.Credential{{UserID: "user", Type: "oidc"}, {UserID: "other", Type: "totp"}} {
-				if err := r.Create(ctx, c); err != nil {
-					t.Fatal(err)
-				}
-			}
-			v := final(t, s)
-			call := v.Disable
-			if action == "reset" {
-				call = v.Reset
-			}
-			if err := call(ctx, "user"); err != nil {
-				t.Fatal(err)
-			}
-			for _, kind := range []string{"totp", "backup_codes"} {
-				if _, err := r.GetByUserAndType(ctx, "user", kind); !errors.Is(err, domaincredential.ErrNotFound) {
-					t.Fatal(kind, err)
-				}
-			}
-			for _, pair := range [][2]string{{"user", "oidc"}, {"other", "totp"}} {
-				if _, err := r.GetByUserAndType(ctx, pair[0], pair[1]); err != nil {
-					t.Fatal(err)
-				}
-			}
-			n := s.deps.Notifier.(*fakeNotifier)
-			if n.disabled != btoi(action == "disable") || n.reset != btoi(action == "reset") {
-				t.Fatal("wrong notifications")
-			}
-			if err := call(ctx, "user"); !errors.Is(err, domainmfa.ErrMFANotEnabled) {
-				t.Fatal(err)
-			}
+			assertDisableAndResetPreserveCredentials(t, action)
 		})
+	}
+}
+
+func assertDisableAndResetPreserveCredentials(t *testing.T, action string) {
+	t.Helper()
+	s, r, _ := confirmedFixture(t)
+	ctx := context.Background()
+	for _, c := range []*domaincredential.Credential{{UserID: "user", Type: "oidc"}, {UserID: "other", Type: "totp"}} {
+		if err := r.Create(ctx, c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	v := final(t, s)
+	call := v.Disable
+	if action == "reset" {
+		call = v.Reset
+	}
+	if err := call(ctx, "user"); err != nil {
+		t.Fatal(err)
+	}
+	assertMFACredentialsRemoved(t, r, ctx)
+	assertUnrelatedCredentialsRemain(t, r, ctx)
+	n := s.deps.Notifier.(*fakeNotifier)
+	if n.disabled != btoi(action == "disable") || n.reset != btoi(action == "reset") {
+		t.Fatal("wrong notifications")
+	}
+	if err := call(ctx, "user"); !errors.Is(err, domainmfa.ErrMFANotEnabled) {
+		t.Fatal(err)
+	}
+}
+
+func assertMFACredentialsRemoved(t *testing.T, r *fakeRepo, ctx context.Context) {
+	t.Helper()
+	for _, kind := range []string{"totp", "backup_codes"} {
+		if _, err := r.GetByUserAndType(ctx, "user", kind); !errors.Is(err, domaincredential.ErrNotFound) {
+			t.Fatal(kind, err)
+		}
+	}
+}
+
+func assertUnrelatedCredentialsRemain(t *testing.T, r *fakeRepo, ctx context.Context) {
+	t.Helper()
+	for _, pair := range [][2]string{{"user", "oidc"}, {"other", "totp"}} {
+		if _, err := r.GetByUserAndType(ctx, pair[0], pair[1]); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 func btoi(b bool) int {

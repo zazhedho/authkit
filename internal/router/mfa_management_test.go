@@ -137,26 +137,44 @@ func TestMFASetupConfirmLoginAndAAL2Disable(t *testing.T) {
 		engine.ServeHTTP(rec, req)
 		return rec
 	}
+	initialAccess, initialRefresh := loginMFAWorkflow(t, request, email, password)
+	secret := setupAndConfirmMFAWorkflow(t, request, initialAccess, password, serviceNow)
+	assertMFANotices(t, core, mailer, "mfa_enabled")
+	assertMFAWorkflowTokensRevoked(t, request, initialAccess, initialRefresh, mailer)
+	challenge := requestMFAWorkflowChallenge(t, request, email, password)
+	aal2Access := completeMFAWorkflowLogin(t, request, challenge, secret, &serviceNow)
+	disableMFAWorkflow(t, request, password, secret, &serviceNow, aal2Access)
+	assertMFANotices(t, core, mailer, "mfa_enabled", "mfa_disabled")
+	assertMFAWorkflowDisabled(t, request, aal2Access)
+}
 
+type mfaWorkflowRequest func(method, path, body, access string) *httptest.ResponseRecorder
+
+func loginMFAWorkflow(t *testing.T, request mfaWorkflowRequest, email, password string) (string, string) {
+	t.Helper()
 	login := request(http.MethodPost, "/api/user/login", `{"identifier":"`+email+`","password":"`+password+`"}`, "")
 	if login.Code != http.StatusOK {
 		t.Fatalf("initial login status=%d body=%s", login.Code, login.Body.String())
 	}
-	var initial struct {
+	var response struct {
 		Data struct {
 			AccessToken  string `json:"access_token"`
 			RefreshToken string `json:"refresh_token"`
 		} `json:"data"`
 	}
-	if err := json.Unmarshal(login.Body.Bytes(), &initial); err != nil || initial.Data.AccessToken == "" || initial.Data.RefreshToken == "" {
+	if err := json.Unmarshal(login.Body.Bytes(), &response); err != nil || response.Data.AccessToken == "" || response.Data.RefreshToken == "" {
 		t.Fatalf("initial token pair missing: %v", err)
 	}
+	return response.Data.AccessToken, response.Data.RefreshToken
+}
 
-	wrongSetup := request(http.MethodPost, "/api/user/mfa/totp/setup", `{"password":"wrong"}`, initial.Data.AccessToken)
+func setupAndConfirmMFAWorkflow(t *testing.T, request mfaWorkflowRequest, access, password string, serviceNow time.Time) []byte {
+	t.Helper()
+	wrongSetup := request(http.MethodPost, "/api/user/mfa/totp/setup", `{"password":"wrong"}`, access)
 	if wrongSetup.Code != http.StatusUnauthorized || strings.Contains(wrongSetup.Body.String(), "secret") {
 		t.Fatalf("wrong-password setup status=%d body=%s", wrongSetup.Code, wrongSetup.Body.String())
 	}
-	setup := request(http.MethodPost, "/api/user/mfa/totp/setup", `{"password":"`+password+`"}`, initial.Data.AccessToken)
+	setup := request(http.MethodPost, "/api/user/mfa/totp/setup", `{"password":"`+password+`"}`, access)
 	if setup.Code != http.StatusOK {
 		t.Fatalf("setup status=%d body=%s", setup.Code, setup.Body.String())
 	}
@@ -173,12 +191,11 @@ func TestMFASetupConfirmLoginAndAAL2Disable(t *testing.T) {
 	if err != nil {
 		t.Fatalf("decode setup secret: %v", err)
 	}
-
-	wrongConfirm := request(http.MethodPost, "/api/user/mfa/totp/confirm", `{"password":"wrong","code":"`+inframfa.Code(secret, inframfa.Step(serviceNow))+`"}`, initial.Data.AccessToken)
+	wrongConfirm := request(http.MethodPost, "/api/user/mfa/totp/confirm", `{"password":"wrong","code":"`+inframfa.Code(secret, inframfa.Step(serviceNow))+`"}`, access)
 	if wrongConfirm.Code != http.StatusUnauthorized || strings.Contains(wrongConfirm.Body.String(), "backup_codes") {
 		t.Fatalf("wrong-password confirm status=%d body=%s", wrongConfirm.Code, wrongConfirm.Body.String())
 	}
-	confirm := request(http.MethodPost, "/api/user/mfa/totp/confirm", `{"password":"`+password+`","code":"`+inframfa.Code(secret, inframfa.Step(serviceNow))+`"}`, initial.Data.AccessToken)
+	confirm := request(http.MethodPost, "/api/user/mfa/totp/confirm", `{"password":"`+password+`","code":"`+inframfa.Code(secret, inframfa.Step(serviceNow))+`"}`, access)
 	if confirm.Code != http.StatusOK {
 		t.Fatalf("confirm status=%d body=%s", confirm.Code, confirm.Body.String())
 	}
@@ -190,22 +207,28 @@ func TestMFASetupConfirmLoginAndAAL2Disable(t *testing.T) {
 	if err := json.Unmarshal(confirm.Body.Bytes(), &confirmResponse); err != nil || len(confirmResponse.Data.BackupCodes) != 10 {
 		t.Fatalf("backup codes missing: %v", err)
 	}
-	assertMFANotices(t, core, mailer, "mfa_enabled")
+	return secret
+}
 
-	if stale := request(http.MethodGet, "/api/user", "", initial.Data.AccessToken); stale.Code != http.StatusUnauthorized {
+func assertMFAWorkflowTokensRevoked(t *testing.T, request mfaWorkflowRequest, access, refresh string, mailer *capturingSecurityNoticeMailer) {
+	t.Helper()
+	if stale := request(http.MethodGet, "/api/user", "", access); stale.Code != http.StatusUnauthorized {
 		t.Fatalf("old access token status=%d, want 401", stale.Code)
 	}
-	oldRefresh := request(http.MethodPost, "/api/user/refresh-token", `{"refresh_token":"`+initial.Data.RefreshToken+`"}`, "")
+	oldRefresh := request(http.MethodPost, "/api/user/refresh-token", `{"refresh_token":"`+refresh+`"}`, "")
 	if oldRefresh.Code != http.StatusUnauthorized {
 		t.Fatalf("old refresh token status=%d, want 401", oldRefresh.Code)
 	}
 	if notices := mailer.notices(); len(notices) != 1 {
 		t.Fatalf("failed disable added a notice: %#v", notices)
 	}
+}
 
-	challengeResponse := request(http.MethodPost, "/api/user/login", `{"identifier":"`+email+`","password":"`+password+`"}`, "")
-	if challengeResponse.Code != http.StatusForbidden {
-		t.Fatalf("MFA login status=%d body=%s", challengeResponse.Code, challengeResponse.Body.String())
+func requestMFAWorkflowChallenge(t *testing.T, request mfaWorkflowRequest, email, password string) string {
+	t.Helper()
+	response := request(http.MethodPost, "/api/user/login", `{"identifier":"`+email+`","password":"`+password+`"}`, "")
+	if response.Code != http.StatusForbidden {
+		t.Fatalf("MFA login status=%d body=%s", response.Code, response.Body.String())
 	}
 	var challenge struct {
 		Data struct {
@@ -213,37 +236,48 @@ func TestMFASetupConfirmLoginAndAAL2Disable(t *testing.T) {
 			MFAToken string `json:"mfa_token"`
 		} `json:"data"`
 	}
-	if err := json.Unmarshal(challengeResponse.Body.Bytes(), &challenge); err != nil || challenge.Data.Error != "mfa_required" || challenge.Data.MFAToken == "" {
+	if err := json.Unmarshal(response.Body.Bytes(), &challenge); err != nil || challenge.Data.Error != "mfa_required" || challenge.Data.MFAToken == "" {
 		t.Fatalf("MFA challenge missing: %v", err)
 	}
+	return challenge.Data.MFAToken
+}
 
-	serviceNow = serviceNow.Add(30 * time.Second)
-	complete := request(http.MethodPost, "/api/user/login/mfa", `{"mfa_token":"`+challenge.Data.MFAToken+`","code":"`+inframfa.Code(secret, inframfa.Step(serviceNow))+`"}`, "")
+func completeMFAWorkflowLogin(t *testing.T, request mfaWorkflowRequest, challenge string, secret []byte, serviceNow *time.Time) string {
+	t.Helper()
+	*serviceNow = serviceNow.Add(30 * time.Second)
+	complete := request(http.MethodPost, "/api/user/login/mfa", `{"mfa_token":"`+challenge+`","code":"`+inframfa.Code(secret, inframfa.Step(*serviceNow))+`"}`, "")
 	if complete.Code != http.StatusOK {
 		t.Fatalf("MFA login status=%d body=%s", complete.Code, complete.Body.String())
 	}
-	var aal2 struct {
+	var response struct {
 		Data struct {
 			AccessToken string `json:"access_token"`
 		} `json:"data"`
 	}
-	if err := json.Unmarshal(complete.Body.Bytes(), &aal2); err != nil || aal2.Data.AccessToken == "" {
+	if err := json.Unmarshal(complete.Body.Bytes(), &response); err != nil || response.Data.AccessToken == "" {
 		t.Fatalf("AAL 2 access token missing: %v", err)
 	}
+	return response.Data.AccessToken
+}
 
-	serviceNow = serviceNow.Add(30 * time.Second)
-	disabled := request(http.MethodDelete, "/api/user/mfa/totp", `{"password":"`+password+`","code":"`+inframfa.Code(secret, inframfa.Step(serviceNow))+`"}`, aal2.Data.AccessToken)
+func disableMFAWorkflow(t *testing.T, request mfaWorkflowRequest, password string, secret []byte, serviceNow *time.Time, access string) {
+	t.Helper()
+	*serviceNow = serviceNow.Add(30 * time.Second)
+	disabled := request(http.MethodDelete, "/api/user/mfa/totp", `{"password":"`+password+`","code":"`+inframfa.Code(secret, inframfa.Step(*serviceNow))+`"}`, access)
 	if disabled.Code != http.StatusOK {
 		t.Fatalf("AAL 2 disable status=%d body=%s", disabled.Code, disabled.Body.String())
 	}
-	assertMFANotices(t, core, mailer, "mfa_enabled", "mfa_disabled")
-	status := request(http.MethodGet, "/api/user/mfa", "", aal2.Data.AccessToken)
-	var statusResponse struct {
+}
+
+func assertMFAWorkflowDisabled(t *testing.T, request mfaWorkflowRequest, access string) {
+	t.Helper()
+	status := request(http.MethodGet, "/api/user/mfa", "", access)
+	var response struct {
 		Data struct {
 			Enabled bool `json:"enabled"`
 		} `json:"data"`
 	}
-	if status.Code != http.StatusOK || json.Unmarshal(status.Body.Bytes(), &statusResponse) != nil || statusResponse.Data.Enabled {
+	if status.Code != http.StatusOK || json.Unmarshal(status.Body.Bytes(), &response) != nil || response.Data.Enabled {
 		t.Fatalf("session after disable status=%d body=%s", status.Code, status.Body.String())
 	}
 }

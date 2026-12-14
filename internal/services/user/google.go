@@ -19,7 +19,7 @@ import (
 func (s *Service) LoginWithOIDC(ctx context.Context, provider string, identity OIDCIdentity, metadata dtouser.LoginMetadata, allowRegistration bool, linkByEmail ...bool) (domainuser.Users, bool, error) {
 	allowEmailLink := len(linkByEmail) == 0 || linkByEmail[0]
 	provider = strings.TrimSpace(provider)
-	if provider == "" || identity.Issuer == "" || strings.TrimSpace(identity.Issuer) != identity.Issuer || strings.Contains(identity.Issuer, "|") || strings.TrimSpace(identity.Subject) == "" {
+	if !validOIDCIdentity(provider, identity) {
 		return domainuser.Users{}, false, domainuser.ErrOIDCTokenInvalid
 	}
 	if s.Credentials == nil {
@@ -40,7 +40,14 @@ func (s *Service) LoginWithOIDC(ctx context.Context, provider string, identity O
 	if err == nil {
 		return s.loginLinkedOIDC(ctx, provider, identity, metadata, linked)
 	}
+	return s.loginUnlinkedOIDC(ctx, provider, identity, metadata, allowRegistration, allowEmailLink)
+}
 
+func validOIDCIdentity(provider string, identity OIDCIdentity) bool {
+	return provider != "" && identity.Issuer != "" && strings.TrimSpace(identity.Issuer) == identity.Issuer && !strings.Contains(identity.Issuer, "|") && strings.TrimSpace(identity.Subject) != ""
+}
+
+func (s *Service) loginUnlinkedOIDC(ctx context.Context, provider string, identity OIDCIdentity, metadata dtouser.LoginMetadata, allowRegistration, allowEmailLink bool) (domainuser.Users, bool, error) {
 	email := domainuser.SanitizeEmail(identity.Email)
 	if email == "" {
 		return domainuser.Users{}, false, domainuser.ErrOIDCEmailMissing
@@ -76,7 +83,7 @@ func (s *Service) loginLinkedOIDC(ctx context.Context, provider string, identity
 	if err != nil {
 		return domainuser.Users{}, false, err
 	}
-	return s.finishOIDCLogin(ctx, user, provider, identity, metadata, nil, false, "")
+	return s.finishOIDCLogin(ctx, user, oidcLoginFinish{provider: provider, identity: identity, metadata: metadata})
 }
 
 func (s *Service) oidcRegistrationAllowed(ctx context.Context, email string) (allowed bool) {
@@ -123,7 +130,7 @@ func (s *Service) linkOIDCAccount(ctx context.Context, existing domainuser.Users
 	var user domainuser.Users
 	var created bool
 	if unverified {
-		user, created, err = s.finishOIDCLogin(ctx, existing, provider, identity, metadata, extra, true, existing.Email)
+		user, created, err = s.finishOIDCLogin(ctx, existing, oidcLoginFinish{provider: provider, identity: identity, metadata: metadata, extra: extra, revoke: true, expectedEmail: existing.Email})
 		if err != nil {
 			return domainuser.Users{}, false, err
 		}
@@ -138,7 +145,7 @@ func (s *Service) linkOIDCAccount(ctx context.Context, existing domainuser.Users
 		return domainuser.Users{}, false, err
 	}
 	if !unverified {
-		user, created, err = s.finishOIDCLogin(ctx, existing, provider, identity, metadata, extra, false, existing.Email)
+		user, created, err = s.finishOIDCLogin(ctx, existing, oidcLoginFinish{provider: provider, identity: identity, metadata: metadata, extra: extra, expectedEmail: existing.Email})
 		if err != nil {
 			if cleanupErr := s.deleteOIDCCredential(ctx, credential.ID); cleanupErr != nil {
 				return domainuser.Users{}, false, cleanupErr
@@ -186,21 +193,39 @@ func (s *Service) registerOIDCUser(ctx context.Context, provider string, identit
 		CreatedAt:          now,
 	}
 	if err := s.UserRepo.Store(ctx, user); err != nil {
-		if errors.Is(err, domainuser.ErrDuplicate) {
-			existing, lookupErr := s.UserRepo.GetByEmail(ctx, email)
-			if lookupErr == nil && existing.ID != "" {
-				if !allowEmailLink {
-					return domainuser.Users{}, false, domainuser.ErrOIDCLinkNotAllowed
-				}
-				return s.linkOIDCAccount(ctx, existing, provider, identity, metadata)
-			}
-			if lookupErr != nil && !errors.Is(lookupErr, domainuser.ErrNotFound) {
-				return domainuser.Users{}, false, lookupErr
-			}
-		}
+		return s.resolveOIDCRegistrationConflict(ctx, err, email, provider, identity, metadata, allowEmailLink)
+	}
+	registered, created, err := s.storeOIDCRegistrationCredential(ctx, user, provider, identity, metadata)
+	if err != nil {
 		return domainuser.Users{}, false, err
 	}
+	if !created {
+		return registered, false, nil
+	}
+	if s.Events != nil {
+		s.Events.Emit(ctx, domainuser.Register, user.ID)
+	}
+	return registered, true, nil
+}
 
+func (s *Service) resolveOIDCRegistrationConflict(ctx context.Context, storeErr error, email, provider string, identity OIDCIdentity, metadata dtouser.LoginMetadata, allowEmailLink bool) (domainuser.Users, bool, error) {
+	if !errors.Is(storeErr, domainuser.ErrDuplicate) {
+		return domainuser.Users{}, false, storeErr
+	}
+	existing, err := s.UserRepo.GetByEmail(ctx, email)
+	if err == nil && existing.ID != "" {
+		if !allowEmailLink {
+			return domainuser.Users{}, false, domainuser.ErrOIDCLinkNotAllowed
+		}
+		return s.linkOIDCAccount(ctx, existing, provider, identity, metadata)
+	}
+	if err != nil && !errors.Is(err, domainuser.ErrNotFound) {
+		return domainuser.Users{}, false, err
+	}
+	return domainuser.Users{}, false, storeErr
+}
+
+func (s *Service) storeOIDCRegistrationCredential(ctx context.Context, user domainuser.Users, provider string, identity OIDCIdentity, metadata dtouser.LoginMetadata) (domainuser.Users, bool, error) {
 	credential, err := newOIDCCredential(user.ID, provider, identity)
 	if err != nil {
 		if cleanupErr := s.deleteIncompleteOIDCUser(ctx, user.ID); cleanupErr != nil {
@@ -216,9 +241,6 @@ func (s *Service) registerOIDCUser(ctx context.Context, provider string, identit
 			return domainuser.Users{}, false, cleanupErr
 		}
 		return domainuser.Users{}, false, err
-	}
-	if s.Events != nil {
-		s.Events.Emit(ctx, domainuser.Register, user.ID)
 	}
 	return user, true, nil
 }
@@ -284,69 +306,35 @@ func newOIDCCredential(userID, provider string, identity OIDCIdentity) (domaincr
 	}, nil
 }
 
-func (s *Service) finishOIDCLogin(ctx context.Context, user domainuser.Users, provider string, identity OIDCIdentity, metadata dtouser.LoginMetadata, extra map[string]any, revoke bool, expectedEmail string) (domainuser.Users, bool, error) {
+type oidcLoginFinish struct {
+	provider      string
+	identity      OIDCIdentity
+	metadata      dtouser.LoginMetadata
+	extra         map[string]any
+	revoke        bool
+	expectedEmail string
+}
+
+func (s *Service) finishOIDCLogin(ctx context.Context, user domainuser.Users, finish oidcLoginFinish) (domainuser.Users, bool, error) {
 	now := time.Now()
-	fields := map[string]any{
-		"last_login_at":         now,
-		"last_login_ip":         metadata.IP,
-		"last_login_user_agent": metadata.UserAgent,
-		"login_provider":        provider,
+	fields, verifyEmail := oidcLoginFields(&user, finish, now)
+	cutoff, err := s.updateOIDCLogin(ctx, user.ID, finish.expectedEmail, fields, finish.revoke)
+	if err != nil {
+		return domainuser.Users{}, false, err
 	}
-	verifyEmail := false
-	if user.EmailVerifiedAt == nil && identity.EmailVerified && domainuser.SanitizeEmail(user.Email) != "" && domainuser.SanitizeEmail(user.Email) == domainuser.SanitizeEmail(identity.Email) {
-		if expectedEmail != "" {
-			fields["email_verified_at"] = now
-			user.EmailVerifiedAt = &now
-		} else {
-			verifyEmail = true
-		}
-	}
-	if picture := strings.TrimSpace(identity.Picture); picture != "" {
-		fields["avatar_url"] = picture
-		user.AvatarURL = picture
-	}
-	for key, value := range extra {
-		fields[key] = value
-	}
-	if revoke {
-		var cutoff time.Time
-		var err error
-		if expectedEmail != "" {
-			cutoff, err = s.UserRepo.UpdateFieldsRevokingIfEmailMatches(ctx, user.ID, expectedEmail, fields)
-		} else {
-			cutoff, err = s.UserRepo.UpdateFieldsRevoking(ctx, user.ID, fields)
-		}
-		if err != nil {
-			if expectedEmail != "" && errors.Is(err, domainuser.ErrNotFound) {
-				return domainuser.Users{}, false, domainuser.ErrOIDCTokenInvalid
-			}
-			return domainuser.Users{}, false, err
-		}
-		user.TokensValidAfter = &cutoff
-	} else {
-		var err error
-		if expectedEmail != "" {
-			err = s.UserRepo.UpdateFieldsIfEmailMatches(ctx, user.ID, expectedEmail, fields)
-		} else {
-			err = s.UserRepo.UpdateFields(ctx, user.ID, fields)
-		}
-		if err != nil {
-			if expectedEmail != "" && errors.Is(err, domainuser.ErrNotFound) {
-				return domainuser.Users{}, false, domainuser.ErrOIDCTokenInvalid
-			}
-			return domainuser.Users{}, false, err
-		}
+	if cutoff != nil {
+		user.TokensValidAfter = cutoff
 	}
 	if verifyEmail {
-		err := s.UserRepo.UpdateFieldsIfEmailMatches(ctx, user.ID, user.Email, map[string]any{"email_verified_at": now})
-		if err != nil && !errors.Is(err, domainuser.ErrNotFound) {
+		verified, err := s.verifyOIDCEmail(ctx, user.ID, user.Email, now)
+		if err != nil {
 			return domainuser.Users{}, false, err
 		}
-		if err == nil {
+		if verified {
 			user.EmailVerifiedAt = &now
 		}
 	}
-	user.LastLoginAt, user.LastLoginIP, user.LastLoginUserAgent, user.LoginProvider = &now, metadata.IP, metadata.UserAgent, provider
+	user.LastLoginAt, user.LastLoginIP, user.LastLoginUserAgent, user.LoginProvider = &now, finish.metadata.IP, finish.metadata.UserAgent, finish.provider
 	if password, ok := fields["password"].(string); ok {
 		user.Password = password
 	}
@@ -354,6 +342,74 @@ func (s *Service) finishOIDCLogin(ctx context.Context, user domainuser.Users, pr
 		user.PasswordChangedAt = &changedAt
 	}
 	return user, false, nil
+}
+
+func oidcLoginFields(user *domainuser.Users, finish oidcLoginFinish, now time.Time) (map[string]any, bool) {
+	fields := map[string]any{
+		"last_login_at":         now,
+		"last_login_ip":         finish.metadata.IP,
+		"last_login_user_agent": finish.metadata.UserAgent,
+		"login_provider":        finish.provider,
+	}
+	verifyEmail := false
+	identityEmail := domainuser.SanitizeEmail(finish.identity.Email)
+	if user.EmailVerifiedAt == nil && finish.identity.EmailVerified && domainuser.SanitizeEmail(user.Email) != "" && domainuser.SanitizeEmail(user.Email) == identityEmail {
+		if finish.expectedEmail != "" {
+			fields["email_verified_at"] = now
+			user.EmailVerifiedAt = &now
+		} else {
+			verifyEmail = true
+		}
+	}
+	if picture := strings.TrimSpace(finish.identity.Picture); picture != "" {
+		fields["avatar_url"] = picture
+		user.AvatarURL = picture
+	}
+	for key, value := range finish.extra {
+		fields[key] = value
+	}
+	return fields, verifyEmail
+}
+
+func (s *Service) updateOIDCLogin(ctx context.Context, userID, expectedEmail string, fields map[string]any, revoke bool) (*time.Time, error) {
+	if revoke {
+		var cutoff time.Time
+		var err error
+		if expectedEmail != "" {
+			cutoff, err = s.UserRepo.UpdateFieldsRevokingIfEmailMatches(ctx, userID, expectedEmail, fields)
+		} else {
+			cutoff, err = s.UserRepo.UpdateFieldsRevoking(ctx, userID, fields)
+		}
+		if err != nil {
+			return nil, oidcLoginUpdateError(expectedEmail, err)
+		}
+		return &cutoff, nil
+	}
+	var err error
+	if expectedEmail != "" {
+		err = s.UserRepo.UpdateFieldsIfEmailMatches(ctx, userID, expectedEmail, fields)
+	} else {
+		err = s.UserRepo.UpdateFields(ctx, userID, fields)
+	}
+	if err != nil {
+		return nil, oidcLoginUpdateError(expectedEmail, err)
+	}
+	return nil, nil
+}
+
+func oidcLoginUpdateError(expectedEmail string, err error) error {
+	if expectedEmail != "" && errors.Is(err, domainuser.ErrNotFound) {
+		return domainuser.ErrOIDCTokenInvalid
+	}
+	return err
+}
+
+func (s *Service) verifyOIDCEmail(ctx context.Context, userID, email string, now time.Time) (bool, error) {
+	err := s.UserRepo.UpdateFieldsIfEmailMatches(ctx, userID, email, map[string]any{"email_verified_at": now})
+	if err != nil && !errors.Is(err, domainuser.ErrNotFound) {
+		return false, err
+	}
+	return err == nil, nil
 }
 
 func (s *Service) randomPasswordHash() (string, error) {

@@ -229,44 +229,52 @@ func (v *Verifier) parseKey(item jsonWebKey) (signingKey, bool) {
 	}
 	switch item.Kty {
 	case "RSA":
-		if !contains(v.provider.Algs, "RS256") || item.Alg != "" && item.Alg != "RS256" {
-			return signingKey{}, false
-		}
-		modulus, errN := base64.RawURLEncoding.DecodeString(item.N)
-		exponent, errE := base64.RawURLEncoding.DecodeString(item.E)
-		if errN != nil || errE != nil || len(modulus) == 0 || len(exponent) == 0 {
-			return signingKey{}, false
-		}
-		modulusInt := new(big.Int).SetBytes(modulus)
-		if modulusInt.BitLen() < 2048 {
-			return signingKey{}, false
-		}
-		exponentInt := new(big.Int).SetBytes(exponent)
-		if !exponentInt.IsInt64() || exponentInt.Int64() < 3 || exponentInt.Int64()%2 == 0 {
-			return signingKey{}, false
-		}
-		return signingKey{alg: "RS256", key: &rsa.PublicKey{N: modulusInt, E: int(exponentInt.Int64())}}, true
+		return v.parseRSAKey(item)
 	case "EC":
-		if !contains(v.provider.Algs, "ES256") || item.Crv != "P-256" || item.Alg != "" && item.Alg != "ES256" {
-			return signingKey{}, false
-		}
-		xBytes, errX := base64.RawURLEncoding.DecodeString(item.X)
-		yBytes, errY := base64.RawURLEncoding.DecodeString(item.Y)
-		if errX != nil || errY != nil || len(xBytes) != 32 || len(yBytes) != 32 {
-			return signingKey{}, false
-		}
-		point := make([]byte, 65)
-		point[0] = 4
-		copy(point[1:33], xBytes)
-		copy(point[33:], yBytes)
-		key, err := ecdsa.ParseUncompressedPublicKey(elliptic.P256(), point)
-		if err != nil {
-			return signingKey{}, false
-		}
-		return signingKey{alg: "ES256", key: key}, true
+		return v.parseECKey(item)
 	default:
 		return signingKey{}, false
 	}
+}
+
+func (v *Verifier) parseRSAKey(item jsonWebKey) (signingKey, bool) {
+	if !contains(v.provider.Algs, "RS256") || item.Alg != "" && item.Alg != "RS256" {
+		return signingKey{}, false
+	}
+	modulus, errN := base64.RawURLEncoding.DecodeString(item.N)
+	exponent, errE := base64.RawURLEncoding.DecodeString(item.E)
+	if errN != nil || errE != nil || len(modulus) == 0 || len(exponent) == 0 {
+		return signingKey{}, false
+	}
+	modulusInt := new(big.Int).SetBytes(modulus)
+	if modulusInt.BitLen() < 2048 {
+		return signingKey{}, false
+	}
+	exponentInt := new(big.Int).SetBytes(exponent)
+	if !exponentInt.IsInt64() || exponentInt.Int64() < 3 || exponentInt.Int64()%2 == 0 {
+		return signingKey{}, false
+	}
+	return signingKey{alg: "RS256", key: &rsa.PublicKey{N: modulusInt, E: int(exponentInt.Int64())}}, true
+}
+
+func (v *Verifier) parseECKey(item jsonWebKey) (signingKey, bool) {
+	if !contains(v.provider.Algs, "ES256") || item.Crv != "P-256" || item.Alg != "" && item.Alg != "ES256" {
+		return signingKey{}, false
+	}
+	xBytes, errX := base64.RawURLEncoding.DecodeString(item.X)
+	yBytes, errY := base64.RawURLEncoding.DecodeString(item.Y)
+	if errX != nil || errY != nil || len(xBytes) != 32 || len(yBytes) != 32 {
+		return signingKey{}, false
+	}
+	point := make([]byte, 65)
+	point[0] = 4
+	copy(point[1:33], xBytes)
+	copy(point[33:], yBytes)
+	key, err := ecdsa.ParseUncompressedPublicKey(elliptic.P256(), point)
+	if err != nil {
+		return signingKey{}, false
+	}
+	return signingKey{alg: "ES256", key: key}, true
 }
 
 func selectKey(keys []signingKey, alg string) (any, bool) {

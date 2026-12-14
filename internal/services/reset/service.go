@@ -11,6 +11,8 @@ import (
 	domainuser "github.com/zazhedho/authkit/internal/domain/user"
 )
 
+const verificationTokenPrefix = "verify_email:"
+
 // Config holds the reset timing and limits; Secret keys the stored token
 // hashes and URLTemplate shapes the emailed link.
 type Config struct {
@@ -68,7 +70,7 @@ func (s *Service) send(ctx context.Context, email, appName string, verify bool) 
 
 	key := normalizedEmail
 	if verify {
-		key = "verify_email:" + normalizedEmail
+		key = verificationTokenPrefix + normalizedEmail
 	}
 	cooldownTTL, err := s.Repo.GetCooldownTTL(ctx, key)
 	if err != nil {
@@ -95,7 +97,7 @@ func (s *Service) send(ctx context.Context, email, appName string, verify bool) 
 
 	hash := hashToken(token, s.Config.Secret)
 	if verify {
-		hash = hashToken("verify_email:"+token, s.Config.Secret)
+		hash = hashToken(verificationTokenPrefix+token, s.Config.Secret)
 	}
 	if err := s.Repo.SetToken(ctx, hash, normalizedEmail, s.Config.TTL); err != nil {
 		_ = s.Repo.ClearSendCount(ctx, key)
@@ -142,7 +144,7 @@ func (s *Service) verify(ctx context.Context, token string, verify bool) (string
 
 	hash := hashToken(cleanToken, s.Config.Secret)
 	if verify {
-		hash = hashToken("verify_email:"+cleanToken, s.Config.Secret)
+		hash = hashToken(verificationTokenPrefix+cleanToken, s.Config.Secret)
 	}
 	email, err := s.Repo.ConsumeToken(ctx, hash)
 	if err != nil {
@@ -154,7 +156,7 @@ func (s *Service) verify(ctx context.Context, token string, verify bool) (string
 
 	key := email
 	if verify {
-		key = "verify_email:" + email
+		key = verificationTokenPrefix + email
 	}
 	_ = s.Repo.ClearCooldown(ctx, key)
 	_ = s.Repo.ClearSendCount(ctx, key)
