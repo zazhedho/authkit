@@ -409,6 +409,7 @@ func TestVerifiesRS256AndES256WithRemoteJWKSHost(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			claims := f.claims()
 			issuedAt := time.Unix(claims["iat"].(int64), 0)
+			expiresAt := time.Unix(claims["exp"].(int64), 0)
 			identity, err := f.verifier.Verify(context.Background(), f.token(t, tc.method, tc.signer, tc.kid, claims), "nonce-1")
 			if err != nil {
 				t.Fatal(err)
@@ -421,6 +422,9 @@ func TestVerifiesRS256AndES256WithRemoteJWKSHost(t *testing.T) {
 			}
 			if !identity.IssuedAt.Equal(issuedAt) {
 				t.Fatalf("issued at=%v", identity.IssuedAt)
+			}
+			if !identity.ExpiresAt.Equal(expiresAt) {
+				t.Fatalf("expires at=%v, want %v", identity.ExpiresAt, expiresAt)
 			}
 			if identity.AuthTime.IsZero() || identity.Name != "Jane" || identity.Picture == "" {
 				t.Fatalf("optional identity fields=%+v", identity)
@@ -816,6 +820,23 @@ func TestJWKSIgnoresUnsupportedKeys(t *testing.T) {
 	)
 	if _, err := f.verifier.Verify(context.Background(), f.rsaToken(t, nil), "nonce-1"); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestJWKSIgnoresRSAKeysBelow2048Bits(t *testing.T) {
+	// #nosec G403 -- this deliberately weak key verifies parser rejection.
+	key, err := rsa.GenerateKey(rand.Reader, 1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := newTestFixture(t, defaultProvider())
+	item := jsonWebKey{
+		Kid: "weak-rsa", Kty: "RSA", Alg: "RS256", Use: "sig",
+		N: base64.RawURLEncoding.EncodeToString(key.N.Bytes()),
+		E: base64.RawURLEncoding.EncodeToString(big.NewInt(int64(key.E)).Bytes()),
+	}
+	if _, ok := f.verifier.parseKey(item); ok {
+		t.Fatal("1024-bit RSA key was accepted")
 	}
 }
 

@@ -206,6 +206,8 @@ Invalid JSON or provider configuration fails startup. Generate a fresh nonce in 
 
 OIDC identities are stored in `user_credentials` as `type=oidc`, keyed by issuer and subject. Email is trusted only when the provider marks it verified. `GoogleClientIDs` or `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_IDS` adds the implicit `google` provider at `https://accounts.google.com` with `RS256`; do not combine those inputs with an explicit provider named `google`. The Google route accepts the same `{ "id_token": "...", "nonce": "..." }` body.
 
+ID tokens are single-use when Redis is configured; Redis errors fail the login closed. Without Redis, OIDC login still works without replay protection and AuthKit logs one warning when wiring providers. The client supplies `nonce`; AuthKit checks it against the signed token, which binds that token to the client but is not a server-generated challenge. When a provider omits `auth_time` (as Google does), AuthKit uses `iat`. Account linking trusts the provider's verified-email claim, so configure only providers whose email verification you trust to prove ownership.
+
 An MFA-enrolled user receives `403 mfa_required` after OIDC login, without access tokens, refresh tokens or a session. Complete the challenge with `POST /user/login/mfa`.
 
 This is a breaking schema change: `users.google_subject` has been dropped. OIDC identities, including Google identities, use `user_credentials` instead.
@@ -514,7 +516,7 @@ When MFA is enabled and a user has a confirmed MFA credential, password and OIDC
 
 ### Managing MFA
 
-Authenticated users can set up TOTP, confirm it to receive backup codes once, check whether MFA is enabled, regenerate backup codes with a fresh TOTP code, or disable MFA with their current password and a fresh AAL 2 proof.
+Authenticated users can set up TOTP with `POST /user/mfa/totp/setup` and `{ "password": "current password" }`, then confirm it with `POST /user/mfa/totp/confirm` and `{ "password": "current password", "code": "123456" }` to receive backup codes once. Accounts whose `LoginProvider` is external may omit the password because they have no usable local password. Setup and confirmation still require fresh primary authentication. Users can also check MFA status, regenerate backup codes with a fresh TOTP code, or disable MFA with their current password and a fresh AAL 2 proof.
 
 Enabling MFA signs the user out everywhere; they sign in again with the second factor.
 

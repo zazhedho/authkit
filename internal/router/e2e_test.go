@@ -27,7 +27,6 @@ import (
 	"github.com/zazhedho/authkit/internal/handlers/http/middleware"
 	httpshared "github.com/zazhedho/authkit/internal/handlers/http/shared"
 	httpuser "github.com/zazhedho/authkit/internal/handlers/http/user"
-	"github.com/zazhedho/authkit/internal/infrastructure/oidc"
 	"github.com/zazhedho/authkit/internal/infrastructure/token"
 	repositorysession "github.com/zazhedho/authkit/internal/repositories/session"
 	servicesession "github.com/zazhedho/authkit/internal/services/session"
@@ -227,7 +226,7 @@ func newE2E(t *testing.T, withRedis bool) *e2e {
 		sessionSvc, revoker, index = svc, svc, repo
 	}
 	userSvc := serviceuser.NewService(h.users, blacklist, noRoles{}, noPermissions{}, serviceuser.Options{Tokens: tokens, Sessions: revoker, PasswordPolicy: domainuser.PasswordPolicy{Checker: testPasswordChecker{}}})
-	handler := httpuser.New(&oidcLoginAdapter{Service: userSvc, verifiers: map[string]*oidc.Verifier{}}, sessionSvc, nil, discardAudit{}, httpuser.Options{
+	handler := httpuser.New(&oidcLoginAdapter{Service: userSvc, verifiers: map[string]oidcVerifier{}}, sessionSvc, nil, discardAudit{}, httpuser.Options{
 		Tokens: tokens,
 		Settings: httpuser.Settings{
 			AccessTTL: 15 * time.Minute, RefreshTTL: time.Hour, SessionMaxLifetime: 24 * time.Hour,

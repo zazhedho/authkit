@@ -237,11 +237,15 @@ func (v *Verifier) parseKey(item jsonWebKey) (signingKey, bool) {
 		if errN != nil || errE != nil || len(modulus) == 0 || len(exponent) == 0 {
 			return signingKey{}, false
 		}
+		modulusInt := new(big.Int).SetBytes(modulus)
+		if modulusInt.BitLen() < 2048 {
+			return signingKey{}, false
+		}
 		exponentInt := new(big.Int).SetBytes(exponent)
 		if !exponentInt.IsInt64() || exponentInt.Int64() < 3 || exponentInt.Int64()%2 == 0 {
 			return signingKey{}, false
 		}
-		return signingKey{alg: "RS256", key: &rsa.PublicKey{N: new(big.Int).SetBytes(modulus), E: int(exponentInt.Int64())}}, true
+		return signingKey{alg: "RS256", key: &rsa.PublicKey{N: modulusInt, E: int(exponentInt.Int64())}}, true
 	case "EC":
 		if !contains(v.provider.Algs, "ES256") || item.Crv != "P-256" || item.Alg != "" && item.Alg != "ES256" {
 			return signingKey{}, false

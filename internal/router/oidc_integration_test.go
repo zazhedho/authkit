@@ -53,7 +53,8 @@ func TestAssembledOIDCLogin(t *testing.T) {
 	})
 	engine := mountedEngine(t, core)
 
-	firstToken := assembledOIDCToken(t, key, provider.URL, "sub-1", "jane@example.test", "nonce-1")
+	firstIssuedAt := time.Now().Add(-2 * time.Second).Truncate(time.Second)
+	firstToken := assembledOIDCTokenAt(t, key, provider.URL, "sub-1", "jane@example.test", "nonce-1", firstIssuedAt)
 	first, firstBody := doJSON(engine, http.MethodPost, "/api/user/oidc/work-id/login", "", oidcLoginBody(firstToken, "nonce-1"))
 	if first.Code != http.StatusOK || dataField(t, firstBody, "is_new_user") != true || dataField(t, firstBody, "provider") != "work-id" {
 		t.Fatalf("first login: %d %s", first.Code, first.Body.String())
@@ -68,7 +69,13 @@ func TestAssembledOIDCLogin(t *testing.T) {
 		t.Fatalf("access token has no user_id: %v", claims)
 	}
 
-	second, secondBody := doJSON(engine, http.MethodPost, "/api/user/oidc/work-id/login", "", oidcLoginBody(firstToken, "nonce-1"))
+	replayed, _ := doJSON(engine, http.MethodPost, "/api/user/oidc/work-id/login", "", oidcLoginBody(firstToken, "nonce-1"))
+	if replayed.Code != http.StatusUnauthorized || !strings.Contains(replayed.Body.String(), "Invalid OIDC token.") {
+		t.Fatalf("replayed token: %d %s", replayed.Code, replayed.Body.String())
+	}
+	secondIssuedAt := firstIssuedAt.Add(time.Second)
+	secondToken := assembledOIDCTokenAt(t, key, provider.URL, "sub-1", "jane@example.test", "nonce-2", secondIssuedAt)
+	second, secondBody := doJSON(engine, http.MethodPost, "/api/user/oidc/work-id/login", "", oidcLoginBody(secondToken, "nonce-2"))
 	if second.Code != http.StatusOK || dataField(t, secondBody, "is_new_user") != false {
 		t.Fatalf("linked login: %d %s", second.Code, second.Body.String())
 	}
@@ -77,7 +84,8 @@ func TestAssembledOIDCLogin(t *testing.T) {
 		t.Fatalf("linked user = %v, err = %v; want %s", secondClaims, err, userID)
 	}
 
-	wrongNonce, _ := doJSON(engine, http.MethodPost, "/api/user/oidc/work-id/login", "", oidcLoginBody(firstToken, "wrong"))
+	wrongNonceToken := assembledOIDCTokenAt(t, key, provider.URL, "sub-1", "jane@example.test", "nonce-wrong", secondIssuedAt.Add(time.Second))
+	wrongNonce, _ := doJSON(engine, http.MethodPost, "/api/user/oidc/work-id/login", "", oidcLoginBody(wrongNonceToken, "wrong"))
 	if wrongNonce.Code != http.StatusUnauthorized {
 		t.Fatalf("wrong nonce status = %d, want 401: %s", wrongNonce.Code, wrongNonce.Body.String())
 	}
@@ -93,7 +101,8 @@ func TestAssembledOIDCLogin(t *testing.T) {
 	}
 	sessionsBefore := sessionKeys()
 	driver.AddUser(testutil.User{ID: userID, Name: "Jane Doe", Email: "jane@example.test", Role: "viewer", MFAEnabled: true})
-	mfaRec, mfaBody := doJSON(engine, http.MethodPost, "/api/user/oidc/work-id/login", "", oidcLoginBody(firstToken, "nonce-1"))
+	mfaToken := assembledOIDCTokenAt(t, key, provider.URL, "sub-1", "jane@example.test", "nonce-mfa", secondIssuedAt.Add(2*time.Second))
+	mfaRec, mfaBody := doJSON(engine, http.MethodPost, "/api/user/oidc/work-id/login", "", oidcLoginBody(mfaToken, "nonce-mfa"))
 	if mfaRec.Code != http.StatusForbidden || !strings.Contains(mfaRec.Body.String(), "mfa_required") {
 		t.Fatalf("MFA login: %d %s", mfaRec.Code, mfaRec.Body.String())
 	}
@@ -105,18 +114,27 @@ func TestAssembledOIDCLogin(t *testing.T) {
 		t.Fatalf("MFA login changed session keys: %d -> %d", sessionsBefore, got)
 	}
 	driver.SetConfig("test.public_registration", "false")
-	newIdentity := assembledOIDCToken(t, key, provider.URL, "sub-2", "new@example.test", "nonce-2")
-	disabled, _ := doJSON(engine, http.MethodPost, "/api/user/oidc/work-id/login", "", oidcLoginBody(newIdentity, "nonce-2"))
+	newIdentity := assembledOIDCTokenAt(t, key, provider.URL, "sub-2", "new@example.test", "nonce-3", secondIssuedAt.Add(3*time.Second))
+	disabled, _ := doJSON(engine, http.MethodPost, "/api/user/oidc/work-id/login", "", oidcLoginBody(newIdentity, "nonce-3"))
 	if disabled.Code != http.StatusForbidden {
 		t.Fatalf("disabled registration status = %d, want 403: %s", disabled.Code, disabled.Body.String())
 	}
+
+	withoutRedis, _ := newCore(t, func(cfg *config.Config) {
+		cfg.OIDC = []config.OIDCProvider{{Name: "work-id", Issuer: provider.URL, ClientIDs: []string{"client-a"}}}
+	})
+	noRedisToken := assembledOIDCTokenAt(t, key, provider.URL, "sub-no-redis", "no-redis@example.test", "nonce-no-redis", secondIssuedAt.Add(4*time.Second))
+	noRedisLogin, _ := doJSON(mountedEngine(t, withoutRedis), http.MethodPost, "/api/user/oidc/work-id/login", "", oidcLoginBody(noRedisToken, "nonce-no-redis"))
+	if noRedisLogin.Code != http.StatusOK {
+		t.Fatalf("OIDC without Redis status=%d body=%s", noRedisLogin.Code, noRedisLogin.Body.String())
+	}
 }
 
-func assembledOIDCToken(t *testing.T, key *rsa.PrivateKey, issuer, subject, email, nonce string) string {
+func assembledOIDCTokenAt(t *testing.T, key *rsa.PrivateKey, issuer, subject, email, nonce string, issuedAt time.Time) string {
 	t.Helper()
 	claims := jwt.MapClaims{
 		"iss": issuer, "aud": "client-a", "sub": subject, "nonce": nonce,
-		"iat": time.Now().Add(-time.Minute).Unix(), "exp": time.Now().Add(time.Hour).Unix(),
+		"iat": issuedAt.Unix(), "exp": time.Now().Add(time.Hour).Unix(),
 		"auth_time": time.Now().Add(-time.Hour).Unix(), "email": email, "email_verified": true,
 		"name": "Jane Doe",
 	}

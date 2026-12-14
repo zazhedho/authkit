@@ -44,6 +44,15 @@ type OIDCLogin struct {
 	Nonce   string `json:"nonce" binding:"required"`
 }
 
+type MFASetupRequest struct {
+	Password string `json:"password"`
+}
+
+type MFAConfirmRequest struct {
+	Password string `json:"password"`
+	Code     string `json:"code"`
+}
+
 type Update struct {
 	Username string `json:"username"`
 	Name     string `json:"name" binding:"omitempty,min=3,max=100"`

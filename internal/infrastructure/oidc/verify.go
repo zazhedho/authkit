@@ -41,6 +41,7 @@ type Identity struct {
 	Name          string
 	Picture       string
 	IssuedAt      time.Time
+	ExpiresAt     time.Time
 	AuthTime      time.Time
 	Audience      string
 }
@@ -214,6 +215,7 @@ func (v *Verifier) identity(claims jwt.MapClaims, nonce string, now time.Time) (
 		Name:          stringClaim(claims, "name"),
 		Picture:       stringClaim(claims, "picture"),
 		IssuedAt:      issuedAt.Time,
+		ExpiresAt:     expiresAt.Time,
 		AuthTime:      authTime,
 		Audience:      audiences[0],
 	}, true

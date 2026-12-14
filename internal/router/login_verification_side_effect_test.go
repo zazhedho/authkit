@@ -15,7 +15,6 @@ import (
 	domainaudit "github.com/zazhedho/authkit/internal/domain/audit"
 	domainuser "github.com/zazhedho/authkit/internal/domain/user"
 	httpuser "github.com/zazhedho/authkit/internal/handlers/http/user"
-	"github.com/zazhedho/authkit/internal/infrastructure/oidc"
 	"github.com/zazhedho/authkit/internal/infrastructure/token"
 	repositorysession "github.com/zazhedho/authkit/internal/repositories/session"
 	servicesession "github.com/zazhedho/authkit/internal/services/session"
@@ -64,7 +63,7 @@ func TestUnverifiedLoginCreatesNoTokenOrSession(t *testing.T) {
 	sessions := servicesession.NewService(repositorysession.NewRepository(client), time.Hour)
 	svc := serviceuser.NewService(users, &memBlacklist{seen: map[string]bool{}}, noRoles{}, noPermissions{}, serviceuser.Options{Tokens: tokens})
 	audit := &loginAudit{}
-	h := httpuser.New(&oidcLoginAdapter{Service: svc, verifiers: map[string]*oidc.Verifier{}}, sessions, nil, audit, httpuser.Options{Tokens: tokens, AppConfigService: verificationEnabled{}, Settings: httpuser.Settings{RequireVerifiedEmail: true}})
+	h := httpuser.New(&oidcLoginAdapter{Service: svc, verifiers: map[string]oidcVerifier{}}, sessions, nil, audit, httpuser.Options{Tokens: tokens, AppConfigService: verificationEnabled{}, Settings: httpuser.Settings{RequireVerifiedEmail: true}})
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
 	r.POST("/login", h.Login)

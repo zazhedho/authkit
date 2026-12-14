@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"log"
 	"time"
 
 	"gorm.io/gorm"
@@ -29,6 +30,7 @@ import (
 	repositorycredential "github.com/zazhedho/authkit/internal/repositories/credential"
 	repositorymenu "github.com/zazhedho/authkit/internal/repositories/menu"
 	repositorymfatoken "github.com/zazhedho/authkit/internal/repositories/mfatoken"
+	repositoryoidcreplay "github.com/zazhedho/authkit/internal/repositories/oidcreplay"
 	repositoryotp "github.com/zazhedho/authkit/internal/repositories/otp"
 	repositorypermission "github.com/zazhedho/authkit/internal/repositories/permission"
 	repositoryreset "github.com/zazhedho/authkit/internal/repositories/reset"
@@ -192,7 +194,7 @@ func Wire(cfg config.Config) (*Core, error) {
 	if err != nil {
 		return nil, fmt.Errorf("authkit: OIDC providers: %w", err)
 	}
-	verifiers := make(map[string]*oidc.Verifier, len(providers))
+	verifiers := make(map[string]oidcVerifier, len(providers))
 	for _, provider := range providers {
 		verifier, err := oidc.NewVerifier(oidcProviderForVerifier(provider), oidcHTTPClient())
 		if err != nil {
@@ -200,7 +202,13 @@ func Wire(cfg config.Config) (*Core, error) {
 		}
 		verifiers[provider.Name] = verifier
 	}
-	oidcUserSvc := &oidcLoginAdapter{Service: userSvc, verifiers: verifiers}
+	var replayStore oidcReplayStore
+	if cfg.Redis != nil {
+		replayStore = repositoryoidcreplay.NewRepository(cfg.Redis)
+	} else if len(providers) != 0 {
+		log.Printf("WARNING: OIDC replay protection is disabled because Redis is not configured")
+	}
+	oidcUserSvc := &oidcLoginAdapter{Service: userSvc, verifiers: verifiers, replayStore: replayStore}
 
 	// One cache serves permission sets and auth states.
 	cache := cachepermission.New(cfg.Redis)

@@ -152,7 +152,11 @@ func TestMFASetupConfirmLoginAndAAL2Disable(t *testing.T) {
 		t.Fatalf("initial token pair missing: %v", err)
 	}
 
-	setup := request(http.MethodPost, "/api/user/mfa/totp/setup", "", initial.Data.AccessToken)
+	wrongSetup := request(http.MethodPost, "/api/user/mfa/totp/setup", `{"password":"wrong"}`, initial.Data.AccessToken)
+	if wrongSetup.Code != http.StatusUnauthorized || strings.Contains(wrongSetup.Body.String(), "secret") {
+		t.Fatalf("wrong-password setup status=%d body=%s", wrongSetup.Code, wrongSetup.Body.String())
+	}
+	setup := request(http.MethodPost, "/api/user/mfa/totp/setup", `{"password":"`+password+`"}`, initial.Data.AccessToken)
 	if setup.Code != http.StatusOK {
 		t.Fatalf("setup status=%d body=%s", setup.Code, setup.Body.String())
 	}
@@ -170,7 +174,11 @@ func TestMFASetupConfirmLoginAndAAL2Disable(t *testing.T) {
 		t.Fatalf("decode setup secret: %v", err)
 	}
 
-	confirm := request(http.MethodPost, "/api/user/mfa/totp/confirm", `{"code":"`+inframfa.Code(secret, inframfa.Step(serviceNow))+`"}`, initial.Data.AccessToken)
+	wrongConfirm := request(http.MethodPost, "/api/user/mfa/totp/confirm", `{"password":"wrong","code":"`+inframfa.Code(secret, inframfa.Step(serviceNow))+`"}`, initial.Data.AccessToken)
+	if wrongConfirm.Code != http.StatusUnauthorized || strings.Contains(wrongConfirm.Body.String(), "backup_codes") {
+		t.Fatalf("wrong-password confirm status=%d body=%s", wrongConfirm.Code, wrongConfirm.Body.String())
+	}
+	confirm := request(http.MethodPost, "/api/user/mfa/totp/confirm", `{"password":"`+password+`","code":"`+inframfa.Code(secret, inframfa.Step(serviceNow))+`"}`, initial.Data.AccessToken)
 	if confirm.Code != http.StatusOK {
 		t.Fatalf("confirm status=%d body=%s", confirm.Code, confirm.Body.String())
 	}

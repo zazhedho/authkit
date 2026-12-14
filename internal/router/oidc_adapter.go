@@ -16,7 +16,8 @@ var oidcHTTPClient = func() *http.Client { return &http.Client{} }
 
 type oidcLoginAdapter struct {
 	*serviceuser.Service
-	verifiers map[string]*oidc.Verifier
+	verifiers   map[string]oidcVerifier
+	replayStore oidcReplayStore
 }
 
 func (a *oidcLoginAdapter) LoginWithOIDCToken(ctx context.Context, provider, idToken, nonce string, metadata dtouser.LoginMetadata, allowRegistration bool) (domainuser.Users, bool, error) {
@@ -30,6 +31,15 @@ func (a *oidcLoginAdapter) LoginWithOIDCToken(ctx context.Context, provider, idT
 	identity, err := verifier.Verify(ctx, idToken, nonce)
 	if err != nil {
 		return domainuser.Users{}, false, mapOIDCVerifierError(err)
+	}
+	if a.replayStore != nil {
+		consumed, err := a.replayStore.Consume(ctx, provider, idToken, identity.ExpiresAt)
+		if err != nil {
+			return domainuser.Users{}, false, domainuser.ErrOIDCUnavailable
+		}
+		if !consumed {
+			return domainuser.Users{}, false, domainuser.ErrOIDCTokenInvalid
+		}
 	}
 	return a.LoginWithOIDC(ctx, provider, serviceIdentityFromOIDC(identity), metadata, allowRegistration)
 }
