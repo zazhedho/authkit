@@ -59,13 +59,26 @@ func TestPostgresCredentialCascadeAndUniqueIdentifier(t *testing.T) {
 func TestPostgresCredentialFailuresAreAtomicAndBackoffGrows(t *testing.T) {
 	db, repo, userID := credentialPostgres(t)
 	item := createCredential(t, repo, userID, "totp", "")
+	assertConcurrentCredentialFailureWinsOnce(t, repo, item.ID)
+	assertLockedCredentialResetPreservesState(t, db, repo, userID, item.ID)
+	assertCredentialBackoffGrows(t, db, repo, item.ID)
+	assertCredentialAttemptsReset(t, db, repo, userID, item.ID)
+	assertMissingCredentialTransitions(t, repo)
+}
+
+func assertConcurrentCredentialFailureWinsOnce(t *testing.T, repo *Repository, credentialID string) {
+	t.Helper()
 	const n = 16
 	errs := make([]error, n)
 	var wg sync.WaitGroup
 	start := make(chan struct{})
 	for i := range n {
 		wg.Add(1)
-		go func() { defer wg.Done(); <-start; _, _, errs[i] = repo.RecordFailure(context.Background(), item.ID) }()
+		go func() {
+			defer wg.Done()
+			<-start
+			_, _, errs[i] = repo.RecordFailure(context.Background(), credentialID)
+		}()
 	}
 	close(start)
 	wg.Wait()
@@ -80,7 +93,11 @@ func TestPostgresCredentialFailuresAreAtomicAndBackoffGrows(t *testing.T) {
 	if wins != 1 {
 		t.Fatalf("successful failures = %d", wins)
 	}
-	if err := db.Exec(`UPDATE user_credentials SET locked_until = CURRENT_TIMESTAMP + INTERVAL '1 hour' WHERE id = ?`, item.ID).Error; err != nil {
+}
+
+func assertLockedCredentialResetPreservesState(t *testing.T, db *gorm.DB, repo *Repository, userID, credentialID string) {
+	t.Helper()
+	if err := db.Exec(`UPDATE user_credentials SET locked_until = CURRENT_TIMESTAMP + INTERVAL '1 hour' WHERE id = ?`, credentialID).Error; err != nil {
 		t.Fatal(err)
 	}
 	items, err := repo.ListByUser(t.Context(), userID)
@@ -88,47 +105,64 @@ func TestPostgresCredentialFailuresAreAtomicAndBackoffGrows(t *testing.T) {
 		t.Fatalf("first state: %+v, %v", items, err)
 	}
 	first := *items[0].LockedUntil
-	if err := repo.ResetAttempts(t.Context(), item.ID); !errors.Is(err, domaincredential.ErrCredentialLocked) {
+	if err := repo.ResetAttempts(t.Context(), credentialID); !errors.Is(err, domaincredential.ErrCredentialLocked) {
 		t.Fatalf("reset while locked: %v", err)
 	}
 	items, err = repo.ListByUser(t.Context(), userID)
 	if err != nil || len(items) != 1 || items[0].FailedAttempts != 1 || items[0].LockedUntil == nil || !items[0].LockedUntil.Equal(first) {
 		t.Fatalf("locked state changed: %+v, %v", items, err)
 	}
-	if err := db.Exec(`UPDATE user_credentials SET locked_until = CURRENT_TIMESTAMP - INTERVAL '1 second' WHERE id = ?`, item.ID).Error; err != nil {
+}
+
+func assertCredentialBackoffGrows(t *testing.T, db *gorm.DB, repo *Repository, credentialID string) {
+	t.Helper()
+	if err := db.Exec(`UPDATE user_credentials SET locked_until = CURRENT_TIMESTAMP - INTERVAL '1 second' WHERE id = ?`, credentialID).Error; err != nil {
 		t.Fatal(err)
 	}
-	count, second, err := repo.RecordFailure(t.Context(), item.ID)
+	count, second, err := repo.RecordFailure(t.Context(), credentialID)
 	if err != nil || count != 2 || second == nil {
 		t.Fatalf("second failure: %d %v %v", count, second, err)
 	}
 	var secondLock float64
-	if err := db.Raw(`SELECT EXTRACT(EPOCH FROM (locked_until - CURRENT_TIMESTAMP)) FROM user_credentials WHERE id = ?`, item.ID).Scan(&secondLock).Error; err != nil || secondLock < 1 || secondLock > 2 {
+	if err := db.Raw(`SELECT EXTRACT(EPOCH FROM (locked_until - CURRENT_TIMESTAMP)) FROM user_credentials WHERE id = ?`, credentialID).Scan(&secondLock).Error; err != nil || secondLock < 1 || secondLock > 2 {
 		t.Fatalf("second lock lasts %f seconds, %v", secondLock, err)
 	}
 	for _, attempts := range []int{20, 40} {
-		if err := db.Exec(`UPDATE user_credentials SET failed_attempts = ?, locked_until = CURRENT_TIMESTAMP - INTERVAL '1 second' WHERE id = ?`, attempts, item.ID).Error; err != nil {
-			t.Fatal(err)
-		}
-		count, until, err := repo.RecordFailure(t.Context(), item.ID)
-		if err != nil || count != attempts+1 || until == nil {
-			t.Fatalf("capped failure: %d %v %v", count, until, err)
-		}
-		var seconds float64
-		if err := db.Raw(`SELECT EXTRACT(EPOCH FROM (locked_until - CURRENT_TIMESTAMP)) FROM user_credentials WHERE id = ?`, item.ID).Scan(&seconds).Error; err != nil || seconds < 2040 || seconds > 2048 {
-			t.Fatalf("capped lock: %f seconds, %v", seconds, err)
-		}
+		assertCredentialBackoffAtAttempts(t, db, repo, credentialID, attempts)
 	}
-	if err := db.Exec(`UPDATE user_credentials SET locked_until = CURRENT_TIMESTAMP - INTERVAL '1 second' WHERE id = ?`, item.ID).Error; err != nil {
+}
+
+func assertCredentialBackoffAtAttempts(t *testing.T, db *gorm.DB, repo *Repository, credentialID string, attempts int) {
+	t.Helper()
+	if err := db.Exec(`UPDATE user_credentials SET failed_attempts = ?, locked_until = CURRENT_TIMESTAMP - INTERVAL '1 second' WHERE id = ?`, attempts, credentialID).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := repo.ResetAttempts(t.Context(), item.ID); err != nil {
+	count, until, err := repo.RecordFailure(t.Context(), credentialID)
+	if err != nil || count != attempts+1 || until == nil {
+		t.Fatalf("capped failure: %d %v %v", count, until, err)
+	}
+	var seconds float64
+	if err := db.Raw(`SELECT EXTRACT(EPOCH FROM (locked_until - CURRENT_TIMESTAMP)) FROM user_credentials WHERE id = ?`, credentialID).Scan(&seconds).Error; err != nil || seconds < 2040 || seconds > 2048 {
+		t.Fatalf("capped lock: %f seconds, %v", seconds, err)
+	}
+}
+
+func assertCredentialAttemptsReset(t *testing.T, db *gorm.DB, repo *Repository, userID, credentialID string) {
+	t.Helper()
+	if err := db.Exec(`UPDATE user_credentials SET locked_until = CURRENT_TIMESTAMP - INTERVAL '1 second' WHERE id = ?`, credentialID).Error; err != nil {
 		t.Fatal(err)
 	}
-	items, err = repo.ListByUser(t.Context(), userID)
+	if err := repo.ResetAttempts(t.Context(), credentialID); err != nil {
+		t.Fatal(err)
+	}
+	items, err := repo.ListByUser(t.Context(), userID)
 	if err != nil || len(items) != 1 || items[0].FailedAttempts != 0 || items[0].LockedUntil != nil {
 		t.Fatalf("reset state: %+v, %v", items, err)
 	}
+}
+
+func assertMissingCredentialTransitions(t *testing.T, repo *Repository) {
+	t.Helper()
 	missingID := uuid.NewString()
 	if _, _, err := repo.RecordFailure(t.Context(), missingID); !errors.Is(err, gorm.ErrRecordNotFound) {
 		t.Fatalf("missing failure: %v", err)
@@ -136,7 +170,6 @@ func TestPostgresCredentialFailuresAreAtomicAndBackoffGrows(t *testing.T) {
 	if err := repo.ResetAttempts(t.Context(), missingID); !errors.Is(err, gorm.ErrRecordNotFound) {
 		t.Fatalf("missing reset: %v", err)
 	}
-
 }
 
 func TestPostgresCredentialStepOnlyAdvancesOnce(t *testing.T) {

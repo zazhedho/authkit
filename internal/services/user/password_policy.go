@@ -42,6 +42,25 @@ func (p passwordPolicy) Validate(ctx context.Context, password string, info Pass
 	if len(password) > 72 {
 		return domainuser.ErrPasswordTooLong
 	}
+	if err := p.validateLength(password); err != nil {
+		return err
+	}
+	if err := p.validateComposition(password); err != nil {
+		return err
+	}
+	if err := p.validatePersonalInfo(password, info); err != nil {
+		return err
+	}
+	if err := p.validateSequences(password); err != nil {
+		return err
+	}
+	if err := p.validateRepeatedDigits(password); err != nil {
+		return err
+	}
+	return p.validateBreach(ctx, password)
+}
+
+func (p passwordPolicy) validateLength(password string) error {
 	minLength, maxLength := p.MinLength, p.MaxLength
 	if minLength <= 0 {
 		minLength = 8
@@ -56,31 +75,52 @@ func (p passwordPolicy) Validate(ctx context.Context, password string, info Pass
 	if length > maxLength {
 		return weakPasswordError(fmt.Sprintf("password must be at most %d characters long", maxLength))
 	}
-	if enabled(p.RequireComposition) {
-		switch {
-		case !reLower.MatchString(password):
-			return weakPasswordError("password must contain at least 1 lowercase letter (a-z)")
-		case !reUpper.MatchString(password):
-			return weakPasswordError("password must contain at least 1 uppercase letter (A-Z)")
-		case !reNumber.MatchString(password):
-			return weakPasswordError("password must contain at least 1 number (0-9)")
-		case !reSymbol.MatchString(password):
-			return weakPasswordError("password must contain at least 1 symbol (!@#$%^&*...)")
-		}
+	return nil
+}
+
+func (p passwordPolicy) validateComposition(password string) error {
+	if !enabled(p.RequireComposition) {
+		return nil
 	}
+	switch {
+	case !reLower.MatchString(password):
+		return weakPasswordError("password must contain at least 1 lowercase letter (a-z)")
+	case !reUpper.MatchString(password):
+		return weakPasswordError("password must contain at least 1 uppercase letter (A-Z)")
+	case !reNumber.MatchString(password):
+		return weakPasswordError("password must contain at least 1 number (0-9)")
+	case !reSymbol.MatchString(password):
+		return weakPasswordError("password must contain at least 1 symbol (!@#$%^&*...)")
+	}
+	return nil
+}
+
+func (p passwordPolicy) validatePersonalInfo(password string, info PasswordContext) error {
 	if enabled(p.DenyPersonalInfo) && containsPersonalInfo(password, info) {
 		return weakPasswordError("password must not contain personal information")
 	}
+	return nil
+}
+
+func (p passwordPolicy) validateSequences(password string) error {
 	if enabled(p.DenySequences) && containsSequence(password) {
 		return weakPasswordError("password must not contain sequential characters")
 	}
-	maxDigits := 2
+	return nil
+}
+
+func (p passwordPolicy) validateRepeatedDigits(password string) error {
+	limit := 2
 	if p.MaxRepeatedDigits != nil {
-		maxDigits = *p.MaxRepeatedDigits
+		limit = *p.MaxRepeatedDigits
 	}
-	if maxDigits > 0 && repeatedDigits(password, maxDigits) {
+	if limit > 0 && repeatedDigits(password, limit) {
 		return weakPasswordError("password contains too many repeated digits")
 	}
+	return nil
+}
+
+func (p passwordPolicy) validateBreach(ctx context.Context, password string) error {
 	if enabled(p.BreachCheck) {
 		checker := p.Checker
 		if checker == nil {
@@ -139,7 +179,7 @@ func containsSequence(password string) bool {
 	}
 	return false
 }
-func repeatedDigits(password string, max int) bool {
+func repeatedDigits(password string, limit int) bool {
 	var prev rune
 	count := 0
 	for _, r := range password {
@@ -149,7 +189,7 @@ func repeatedDigits(password string, max int) bool {
 			} else {
 				count = 1
 			}
-			if count > max {
+			if count > limit {
 				return true
 			}
 		} else {
@@ -166,7 +206,7 @@ type hibpChecker struct {
 }
 
 func (h hibpChecker) Check(ctx context.Context, password string) (bool, error) {
-	sum := sha1.Sum([]byte(password)) // #nosec G401 -- HIBP range API requires SHA-1.
+	sum := sha1.Sum([]byte(password)) // #nosec G401 -- HIBP range API requires SHA-1. // NOSONAR go:S4790 SHA-1 is required by the HIBP range API and only a 5-char prefix leaves the process
 	hash := strings.ToUpper(hex.EncodeToString(sum[:]))
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, h.endpoint+hash[:5], nil)
 	if err != nil {

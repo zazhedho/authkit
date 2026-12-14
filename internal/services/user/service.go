@@ -479,77 +479,112 @@ func (s *Service) Update(ctx context.Context, actor domainauth.Actor, id string,
 		}
 	}
 
+	fields, revoke, emailChanged, err := s.prepareUpdateFields(ctx, actor, id, self, req, &data)
+	if err != nil {
+		return domainuser.Users{}, err
+	}
+	if len(fields) == 0 {
+		return data, nil
+	}
+	data.UpdatedAt = new(time.Now())
+	return s.persistUpdate(ctx, id, data, fields, revoke, emailChanged)
+}
+
+func (s *Service) prepareUpdateFields(ctx context.Context, actor domainauth.Actor, id string, self bool, req dtouser.Update, data *domainuser.Users) (map[string]any, bool, bool, error) {
 	fields := map[string]any{}
 	revoke := false
-	emailChanged := false
 	if req.Name != "" {
 		data.Name = serviceshared.TitleCase(serviceshared.CleanText(req.Name))
 		fields["name"] = data.Name
 	}
-
-	if req.Username != "" {
-		username, err := s.normalizeUsername(req.Username)
-		if err != nil {
-			return domainuser.Users{}, err
-		}
-		if username == nil {
-			return domainuser.Users{}, domainuser.ErrInvalidUsername
-		}
-		if data.Username == nil || *data.Username != *username {
-			if err := s.requireOwnPassword(self, data, req.CurrentPassword); err != nil {
-				return domainuser.Users{}, err
-			}
-			data.Username = username
-			fields["username"] = *username
-		}
+	if err := s.updateUsername(self, req, data, fields); err != nil {
+		return nil, false, false, err
 	}
-
-	if req.Phone != "" {
-		if phone := domainuser.NormalizePhoneTo62(req.Phone); phone != data.Phone {
-			if err := s.requireOwnPassword(self, data, req.CurrentPassword); err != nil {
-				return domainuser.Users{}, err
-			}
-			if err := s.ensurePhoneFree(ctx, id, phone); err != nil {
-				return domainuser.Users{}, err
-			}
-			data.Phone, data.PhoneVerifiedAt = phone, nil
-			fields["phone"], fields["phone_verified_at"] = phone, nil
-			revoke = revoke || s.PhoneLogin
-		}
-	}
-
-	if req.Email != "" {
-		email := domainuser.SanitizeEmail(req.Email)
-		if email == "" {
-			return domainuser.Users{}, domainuser.ErrEmailRequired
-		}
-		if email != data.Email {
-			if err := s.requireOwnPassword(self, data, req.CurrentPassword); err != nil {
-				return domainuser.Users{}, err
-			}
-			if err := s.ensureEmailFree(ctx, id, email); err != nil {
-				return domainuser.Users{}, err
-			}
-			data.Email, data.EmailVerifiedAt = email, nil
-			fields["email"], fields["email_verified_at"] = email, nil
-			revoke = true
-			emailChanged = true
-		}
-	}
-
-	roleChanged, err := s.applyRoleUpdate(ctx, actor, req.Role, &data)
+	phoneRevokes, err := s.updatePhone(ctx, self, id, req, data, fields)
 	if err != nil {
-		return domainuser.Users{}, err
+		return nil, false, false, err
+	}
+	revoke = phoneRevokes
+	emailChanged, err := s.updateEmail(ctx, self, id, req, data, fields)
+	if err != nil {
+		return nil, false, false, err
+	}
+	revoke = revoke || emailChanged
+	roleChanged, err := s.applyRoleUpdate(ctx, actor, req.Role, data)
+	if err != nil {
+		return nil, false, false, err
 	}
 	if roleChanged {
 		fields["role"], fields["role_id"] = data.Role, *data.RoleID
 		revoke = true
 	}
+	return fields, revoke, emailChanged, nil
+}
 
-	if len(fields) == 0 {
-		return data, nil
+func (s *Service) updateUsername(self bool, req dtouser.Update, data *domainuser.Users, fields map[string]any) error {
+	if req.Username == "" {
+		return nil
 	}
-	data.UpdatedAt = new(time.Now())
+	username, err := s.normalizeUsername(req.Username)
+	if err != nil {
+		return err
+	}
+	if username == nil {
+		return domainuser.ErrInvalidUsername
+	}
+	if data.Username != nil && *data.Username == *username {
+		return nil
+	}
+	if err := s.requireOwnPassword(self, *data, req.CurrentPassword); err != nil {
+		return err
+	}
+	data.Username = username
+	fields["username"] = *username
+	return nil
+}
+
+func (s *Service) updatePhone(ctx context.Context, self bool, id string, req dtouser.Update, data *domainuser.Users, fields map[string]any) (bool, error) {
+	if req.Phone == "" {
+		return false, nil
+	}
+	phone := domainuser.NormalizePhoneTo62(req.Phone)
+	if phone == data.Phone {
+		return false, nil
+	}
+	if err := s.requireOwnPassword(self, *data, req.CurrentPassword); err != nil {
+		return false, err
+	}
+	if err := s.ensurePhoneFree(ctx, id, phone); err != nil {
+		return false, err
+	}
+	data.Phone, data.PhoneVerifiedAt = phone, nil
+	fields["phone"], fields["phone_verified_at"] = phone, nil
+	return s.PhoneLogin, nil
+}
+
+func (s *Service) updateEmail(ctx context.Context, self bool, id string, req dtouser.Update, data *domainuser.Users, fields map[string]any) (bool, error) {
+	if req.Email == "" {
+		return false, nil
+	}
+	email := domainuser.SanitizeEmail(req.Email)
+	if email == "" {
+		return false, domainuser.ErrEmailRequired
+	}
+	if email == data.Email {
+		return false, nil
+	}
+	if err := s.requireOwnPassword(self, *data, req.CurrentPassword); err != nil {
+		return false, err
+	}
+	if err := s.ensureEmailFree(ctx, id, email); err != nil {
+		return false, err
+	}
+	data.Email, data.EmailVerifiedAt = email, nil
+	fields["email"], fields["email_verified_at"] = email, nil
+	return true, nil
+}
+
+func (s *Service) persistUpdate(ctx context.Context, id string, data domainuser.Users, fields map[string]any, revoke, emailChanged bool) (domainuser.Users, error) {
 	if revoke {
 		cutoff, err := s.UserRepo.UpdateFieldsRevoking(ctx, id, fields)
 		if err != nil {

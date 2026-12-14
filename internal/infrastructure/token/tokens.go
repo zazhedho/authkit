@@ -83,7 +83,7 @@ func (t *Tokens) GenerateNoSession(userID, username, role string, after time.Tim
 	return t.GenerateWithClaims(userID, username, role, &AppClaims{NoSession: true}, after)
 }
 
-func (t *Tokens) GenerateNoSessionFrom(userID, username, role string, after time.Time, authTime time.Time, amr []string) (string, error) {
+func (t *Tokens) GenerateNoSessionFrom(userID, username, role string, after, authTime time.Time, amr []string) (string, error) {
 	var seconds int64
 	if !authTime.IsZero() {
 		seconds = authTime.Unix()
