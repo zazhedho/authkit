@@ -140,6 +140,7 @@ type Config alias struct
 	field AuthRate RateLimit
 	field OTP OTPConfig
 	field Reset PasswordResetConfig
+	field MFA MFAConfig
 	field Verification VerificationConfig
 	field Flags FlagKeys
 	method (T) GoString() string
@@ -191,6 +192,11 @@ type LoginLimit alias struct
 	field Limit int
 	field Window time.Duration
 	field BlockDuration time.Duration
+type MFAConfig alias struct
+	field Enabled bool
+	field Issuer string
+	field Keys map[string]string
+	field CurrentKeyID string
 type Mailer alias interface
 	method SendOTP(ctx context.Context, to string, code string, appName string, ttl time.Duration) error
 	method SendPasswordReset(ctx context.Context, to string, token string, appName string, resetURL string, ttl time.Duration) error
@@ -252,6 +258,13 @@ type Scope alias struct
 	method (T) ActorUserID() string
 	method (T) Has(resource string, action string) bool
 func ScopeFrom(ctx context.Context) Scope
+const SecurityNoticeBackupCodeUsed untyped string = "backup_code_used"
+const SecurityNoticeBackupCodesRegenerated untyped string = "backup_codes_regenerated"
+const SecurityNoticeMFADisabled untyped string = "mfa_disabled"
+const SecurityNoticeMFAEnabled untyped string = "mfa_enabled"
+const SecurityNoticeMFAReset untyped string = "mfa_reset"
+type SecurityNoticeMailer alias interface
+	method SendSecurityNotice(context.Context, string, string, string) error
 const StatusFailed untyped string = "failed"
 const StatusSuccess untyped string = "success"
 type UpdateAppConfig alias struct

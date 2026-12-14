@@ -29,7 +29,7 @@ type sessionServiceHandlerTestDouble struct {
 	otherErr     error
 }
 
-func (m *sessionServiceHandlerTestDouble) CreateSession(ctx context.Context, user *domainuser.Users, accessToken, refreshToken string, requestMeta domainsession.RequestMeta) (*domainsession.Session, error) {
+func (m *sessionServiceHandlerTestDouble) CreateSession(ctx context.Context, user *domainuser.Users, accessToken, refreshToken string, requestMeta domainsession.RequestMeta, aal int) (*domainsession.Session, error) {
 	return nil, nil
 }
 func (m *sessionServiceHandlerTestDouble) GetUserSessions(ctx context.Context, userID, currentSessionID string) ([]*domainsession.Info, error) {

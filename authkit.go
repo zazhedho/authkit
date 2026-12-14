@@ -27,6 +27,7 @@ import (
 	"github.com/zazhedho/authkit/internal/migrate"
 	"github.com/zazhedho/authkit/internal/router"
 	"github.com/zazhedho/authkit/internal/router/module"
+	servicemfa "github.com/zazhedho/authkit/internal/services/mfa"
 )
 
 // ---- The kit ----
@@ -204,6 +205,17 @@ type OTPMailer = config.OTPMailer
 type ResetMailer = config.ResetMailer
 
 type Mailer = config.Mailer
+
+type SecurityNoticeMailer = servicemfa.SecurityNoticeMailer
+
+// SecurityNoticeMFAEnabled and related constants are valid security notice events.
+const (
+	SecurityNoticeMFAEnabled             = servicemfa.SecurityNoticeMFAEnabled
+	SecurityNoticeMFADisabled            = servicemfa.SecurityNoticeMFADisabled
+	SecurityNoticeMFAReset               = servicemfa.SecurityNoticeMFAReset
+	SecurityNoticeBackupCodeUsed         = servicemfa.SecurityNoticeBackupCodeUsed
+	SecurityNoticeBackupCodesRegenerated = servicemfa.SecurityNoticeBackupCodesRegenerated
+)
 
 // BrevoConfig requires Host, Pass and From; the rest has defaults.
 type BrevoConfig = mailer.BrevoConfig

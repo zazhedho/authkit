@@ -54,6 +54,8 @@ CREATE TABLE IF NOT EXISTS user_credentials (
 
 CREATE UNIQUE INDEX IF NOT EXISTS ux_user_credentials_type_identifier
     ON user_credentials(type, identifier) WHERE identifier <> '';
+CREATE UNIQUE INDEX IF NOT EXISTS ux_user_credentials_user_type_mfa
+    ON user_credentials(user_id, type) WHERE type IN ('totp', 'backup_codes');
 CREATE INDEX IF NOT EXISTS idx_user_credentials_user_id ON user_credentials(user_id);
 
 CREATE TABLE IF NOT EXISTS blacklist (

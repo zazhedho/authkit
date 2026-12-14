@@ -55,15 +55,15 @@ func NewFromClaims(claims map[string]any, permissions []string) Scope {
 	if authTime, ok := claims["auth_time"].(float64); ok && authTime > 0 {
 		scope.AuthTime = time.Unix(int64(authTime), 0)
 	}
-	var otp, mfa bool
+	var factor, mfa bool
 	if methods, ok := claims["amr"].([]any); ok {
 		for _, method := range methods {
 			name, _ := method.(string)
-			otp = otp || name == "otp"
+			factor = factor || name == "otp" || name == "backup_code"
 			mfa = mfa || name == "mfa"
 		}
 	}
-	if otp && mfa && !scope.IsImpersonated {
+	if factor && mfa && !scope.IsImpersonated {
 		scope.AAL = 2
 	}
 	scope.OriginalUserID = strings.TrimSpace(interfaceString(claims["original_user_id"]))

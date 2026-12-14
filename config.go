@@ -32,6 +32,8 @@ type OTPConfig = config.OTPConfig
 
 type PasswordResetConfig = config.PasswordResetConfig
 
+type MFAConfig = config.MFAConfig
+
 type VerificationConfig = config.VerificationConfig
 
 type LoginLimit = config.LoginLimit

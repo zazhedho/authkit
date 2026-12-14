@@ -133,6 +133,37 @@ func (s *BrevoSender) SendPasswordReset(ctx context.Context, to, token, appName,
 	return s.send(ctx, to, msg)
 }
 
+func (s *BrevoSender) SendSecurityNotice(ctx context.Context, to, appName, event string) error {
+	if strings.TrimSpace(appName) == "" {
+		appName = s.AppName
+	}
+	msg, err := buildSecurityNoticeMessage(s.From, to, appName, event, time.Now().UTC())
+	if err != nil {
+		return err
+	}
+	return s.send(ctx, to, msg)
+}
+
+func buildSecurityNoticeMessage(from, to, appName, event string, now time.Time) ([]byte, error) {
+	var action string
+	switch event {
+	case "mfa_enabled":
+		action = "MFA was enabled"
+	case "mfa_disabled":
+		action = "MFA was disabled"
+	case "mfa_reset":
+		action = "MFA was reset by an administrator"
+	case "backup_code_used":
+		action = "A backup code was used"
+	case "backup_codes_regenerated":
+		action = "Backup codes were regenerated"
+	default:
+		return nil, errors.New("mailer: invalid security notice event")
+	}
+	text := fmt.Sprintf("%s security notice: %s at %s.\nif this was not you, change your password and contact an administrator.\n", appName, action, now.UTC().Format(time.RFC3339))
+	return buildMultipartMessage(from, to, "Security notice", text, "<p>"+html.EscapeString(text)+"</p>"), nil
+}
+
 const (
 	// dialTimeout bounds connecting to the SMTP server.
 	dialTimeout = 10 * time.Second

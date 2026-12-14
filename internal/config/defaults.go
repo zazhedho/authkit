@@ -45,6 +45,7 @@ func WithDefaults(c Config) Config {
 	defaultPositive(&c.SessionMaxLifetime, defaultSessionMaxLifetime)
 	defaultText(&c.DefaultRole, domainuser.RoleViewer)
 	defaultText(&c.EmailAppName, c.AppName)
+	defaultText(&c.MFA.Issuer, c.AppName)
 	defaultPositive(&c.PermissionCacheTTL, defaultPermissionCacheTTL)
 
 	defaultPositive(&c.Login.Limit, defaultLoginLimit)

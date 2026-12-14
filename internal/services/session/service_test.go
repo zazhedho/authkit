@@ -73,7 +73,7 @@ func TestCreateSessionStoresSessionWithDerivedDeviceInfo(t *testing.T) {
 	}, "access", "refresh", domainsession.RequestMeta{
 		IP:        "127.0.0.1",
 		UserAgent: "Mozilla/5.0 (Windows NT 10.0)",
-	})
+	}, 1)
 	if err != nil {
 		t.Fatalf("expected success, got %v", err)
 	}
@@ -95,12 +95,27 @@ func TestCreateSessionStoresSessionWithDerivedDeviceInfo(t *testing.T) {
 func TestCreateSessionStartsAtAAL1(t *testing.T) {
 	repo := &sessionRepoTestDouble{}
 	svc := NewService(repo, time.Hour)
-	_, err := svc.CreateSession(context.Background(), &domainuser.Users{ID: "user-1"}, "access", "refresh", domainsession.RequestMeta{})
+	_, err := svc.CreateSession(context.Background(), &domainuser.Users{ID: "user-1"}, "access", "refresh", domainsession.RequestMeta{}, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if repo.session.AAL != 1 {
 		t.Fatalf("AAL = %d, want 1", repo.session.AAL)
+	}
+}
+
+func TestCreateSessionAssurance(t *testing.T) {
+	for _, aal := range []int{0, 2, 3} {
+		repo := &sessionRepoTestDouble{}
+		svc := NewService(repo, time.Hour)
+		_, err := svc.CreateSession(context.Background(), &domainuser.Users{ID: "user-1"}, "access", "refresh", domainsession.RequestMeta{}, aal)
+		if aal == 2 {
+			if err != nil || repo.session == nil || repo.session.AAL != 2 {
+				t.Fatalf("aal=%d err=%v session=%+v", aal, err, repo.session)
+			}
+		} else if err == nil || repo.session != nil {
+			t.Fatalf("aal=%d err=%v session=%+v", aal, err, repo.session)
+		}
 	}
 }
 

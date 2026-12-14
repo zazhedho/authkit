@@ -483,6 +483,28 @@ go run github.com/zazhedho/authkit/cmd/module-seed \
 
 List endpoints take `page`, `limit`, `search`, `order_by`, `order_direction` and `filters[<key>]`.
 
+## MFA configuration
+
+MFA is disabled by default. Set `MFA.Enabled` (or `MFA_ENABLED=true`) to assemble the MFA service. Redis is required. OTP and reset secrets are separate and required only when their mailers are configured.
+
+Set `MFA.Issuer` (`MFA_ISSUER`) to the authenticator issuer; it defaults to `AppName`. Set `MFA.Keys` to a map of key IDs to standard base64-encoded 32-byte keys, and `MFA.CurrentKeyID` to the active ID. For environment configuration, use `MFA_KEYS=id:base64key,id2:base64key` and `MFA_CURRENT_KEY_ID=id`. Keys must be distinct; retain old keys while stored secrets still need them. Store keys in a secret manager and never log them.
+
+### Login with MFA
+
+When MFA is enabled and a user has a confirmed MFA credential, password and Google login return HTTP 403 with `mfa_required` and an `mfa_token` in the response data. No access token, refresh token, or session is created. Complete the challenge with `POST /user/login/mfa`.
+
+### Managing MFA
+
+Authenticated users can set up TOTP, confirm it to receive backup codes once, check whether MFA is enabled, regenerate backup codes with a fresh TOTP code, or disable MFA with their current password and a fresh AAL 2 proof.
+
+Enabling MFA signs the user out everywhere; they sign in again with the second factor.
+
+When MFA is enabled, the configured `Mailer` must implement `authkit.SecurityNoticeMailer`. AuthKit sends notices for MFA enable, disable, administrator reset, backup-code use, and backup-code regeneration through its bounded asynchronous mail runner. Delivery failures are logged without failing the MFA operation. Notices include the application name, action, and time; they never include authentication codes or secrets.
+
+### Step-up
+
+With MFA enabled, enrolled users need a fresh AAL 2 session for `PUT /user/change/password`, `PUT /user` (including email or phone changes), and `DELETE /user`. Missing, stale, or impersonated proof returns `403` with `error: "step_up_required"`. MFA-disabled and non-enrolled users pass without step-up.
+
 ## Configuration
 
 `authkit.Config` is explicit. `authkit.ConfigFromEnv() (Config, error)` fills it from the environment and is the only code in the module that reads it. `DB`, `Redis` and the mailers are never read from the environment. A typed nil `Redis` or mailer counts as unset.

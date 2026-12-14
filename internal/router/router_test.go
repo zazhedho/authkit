@@ -372,6 +372,12 @@ func chainToken(name string) string {
 		return "auth"
 	case strings.Contains(name, "PermissionMiddleware"):
 		return "can"
+	case strings.Contains(name, "RequireAAL"):
+		return "aal"
+	case strings.Contains(name, "RequireFresh"):
+		return "fresh"
+	case strings.Contains(name, "RequireStepUpIfEnrolled"):
+		return "step_up"
 	case strings.Contains(strings.ToLower(name), "ratelimit"), strings.Contains(name, "(*limiter)"):
 		return "limit"
 	}
@@ -419,7 +425,10 @@ func routeTable(t *testing.T, core *Core) string {
 func TestRouteTableIsPinned(t *testing.T) {
 	plain, _ := newCore(t, nil)
 	_, client := newMiniRedis(t)
-	withRedis, _ := newCore(t, func(c *config.Config) { c.Redis = client })
+	withRedis, _ := newCore(t, func(c *config.Config) {
+		c.Redis = client
+		c.MFA = config.MFAConfig{Enabled: true, Issuer: "test", CurrentKeyID: "test", Keys: map[string]string{"test": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="}}
+	})
 	got := "# without Redis\n" + routeTable(t, plain) + "\n# with Redis\n" + routeTable(t, withRedis)
 	if *updateRoutes {
 		if err := os.MkdirAll(filepath.Dir(routesGolden), 0o750); err != nil {

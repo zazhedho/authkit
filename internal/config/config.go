@@ -52,6 +52,13 @@ type PasswordResetConfig struct {
 	URLTemplate string
 }
 
+type MFAConfig struct {
+	Enabled      bool
+	Issuer       string
+	Keys         map[string]string
+	CurrentKeyID string
+}
+
 type VerificationConfig struct {
 	Method               string
 	URL                  string
@@ -123,6 +130,7 @@ type Config struct {
 	AuthRate     RateLimit
 	OTP          OTPConfig
 	Reset        PasswordResetConfig
+	MFA          MFAConfig
 	Verification VerificationConfig
 	Flags        FlagKeys
 }

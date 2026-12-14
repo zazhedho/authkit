@@ -56,6 +56,7 @@ type Settings struct {
 }
 
 type Handler struct {
+	MFA            MFAService
 	Events         EventEmitter
 	BeforeRegister func(context.Context, string) error
 	Service        Service
@@ -76,6 +77,7 @@ type Handler struct {
 
 // Options are the optional dependencies and settings of the user handler.
 type Options struct {
+	MFA            MFAService
 	Events         EventEmitter
 	BeforeRegister func(context.Context, string) error
 	// Async runs the mail sends after the response; nil runs them inline.
@@ -99,6 +101,7 @@ func New(
 	options Options,
 ) *Handler {
 	return &Handler{
+		MFA:                 options.MFA,
 		Events:              options.Events,
 		BeforeRegister:      options.BeforeRegister,
 		Service:             s,
@@ -375,10 +378,19 @@ func (h *Handler) Login(ctx *gin.Context) {
 	}
 
 	token, err := h.Service.LoginUser(reqCtx, req, dtouser.LoginMetadata{
+		AfterFirstFactor: func(user domainuser.Users, authTime time.Time) error {
+			if h.requireMFA(ctx, logID, user, []string{"pwd"}, authTime) {
+				return errMFAResponse
+			}
+			return nil
+		},
 		RequireVerifiedEmail: requireVerified,
 		IP:                   ctx.ClientIP(),
 		UserAgent:            ctx.Request.UserAgent(),
 	})
+	if errors.Is(err, errMFAResponse) {
+		return
+	}
 	if configFailed {
 		return
 	}
@@ -420,7 +432,7 @@ func (h *Handler) Login(ctx *gin.Context) {
 
 	h.resetLoginLimiter(ctx, logPrefix, h.LoginLimiter, loginIdentifier)
 	h.resetLoginLimiter(ctx, logPrefix, h.IdentifierLimiter, identifierKey(normalizedIdentifier))
-	if err := h.createLoginSession(ctx, reqCtx, &loggedInUser, token, refreshToken, logPrefix); err != nil {
+	if err := h.createLoginSession(ctx, reqCtx, &loggedInUser, token, refreshToken, logPrefix, 1); err != nil {
 		respondStepFailed(ctx, logID, logPrefix, "SessionSvc.CreateSession", err)
 		return
 	}
@@ -503,6 +515,9 @@ func (h *Handler) GoogleLogin(ctx *gin.Context) {
 		return
 	}
 
+	if h.requireMFA(ctx, logID, user, nil, authTime) {
+		return
+	}
 	if authTime.After(time.Now()) {
 		authTime = time.Now()
 	}
@@ -527,7 +542,7 @@ func (h *Handler) GoogleLogin(ctx *gin.Context) {
 		return
 	}
 
-	if err := h.createLoginSession(ctx, reqCtx, &user, accessToken, refreshToken, logPrefix); err != nil {
+	if err := h.createLoginSession(ctx, reqCtx, &user, accessToken, refreshToken, logPrefix, 1); err != nil {
 		respondStepFailed(ctx, logID, logPrefix, "SessionSvc.CreateSession", err)
 		return
 	}
@@ -996,17 +1011,8 @@ func (h *Handler) ChangePassword(ctx *gin.Context) {
 		respondStepFailed(ctx, logID, logPrefix, "Service.GetUserByID", err)
 		return
 	}
-	accessToken, err := h.Tokens.Generate(user.ID, user.Name, user.Role, cutoff)
+	accessToken, refreshToken, err := h.reissueSession(ctx, reqCtx, &user, cutoff, logPrefix)
 	if err != nil {
-		respondStepFailed(ctx, logID, logPrefix, "GenerateJwt", err)
-		return
-	}
-	refreshToken, err := h.Tokens.GenerateRefresh(user.ID, user.Name, user.Role, cutoff)
-	if err != nil {
-		respondStepFailed(ctx, logID, logPrefix, "GenerateRefreshJwt", err)
-		return
-	}
-	if err := h.reissueSession(ctx, reqCtx, &user, accessToken, refreshToken, logPrefix); err != nil {
 		h.WriteAudit(ctx, domainaudit.AuditEvent{
 			Action:       domainaudit.ActionUpdate,
 			Resource:     "user_password",

@@ -183,6 +183,9 @@ func (r *Repository) Delete(ctx context.Context, id string) error {
 		if res.RowsAffected == 0 {
 			return domainuser.ErrNotFound
 		}
+		if err := tx.Exec(`DELETE FROM user_credentials WHERE user_id = ?`, id).Error; err != nil {
+			return translateErr(err)
+		}
 		return nil
 	})
 }

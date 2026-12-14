@@ -32,6 +32,7 @@ type Login struct {
 }
 
 type LoginMetadata struct {
+	AfterFirstFactor     func(domainuser.Users, time.Time) error
 	AuthTime             *time.Time
 	IP                   string
 	UserAgent            string
