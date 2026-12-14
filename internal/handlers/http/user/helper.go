@@ -347,13 +347,13 @@ func userMutationErrorResponse(logID uuid.UUID, err error) (int, *gokit.APIRespo
 	case httpshared.IsNotFound(err):
 		return http.StatusNotFound, gokit.ErrorResponse(http.StatusNotFound, gokit.MsgNotFound, logID, userNotFoundMessage)
 	case errors.Is(err, domainuser.ErrDuplicate):
-		return http.StatusConflict, gokit.ErrorResponse(http.StatusConflict, gokit.MsgExists, logID, "email or phone already exists")
+		return http.StatusConflict, gokit.ErrorResponse(http.StatusConflict, gokit.MsgExists, logID, "email, phone or username already exists")
 	case errors.Is(err, domainuser.ErrRoleAboveActor), errors.Is(err, domainuser.ErrSelfRoleChange), errors.Is(err, domainuser.ErrAccessDenied):
 		return http.StatusForbidden, gokit.Forbidden(logID, gokit.MsgAccessDenied)
 	case errors.Is(err, domainuser.ErrLastSuperAdmin):
 		return http.StatusConflict, gokit.ErrorResponse(http.StatusConflict, gokit.MsgSomethingWrong, logID, domainuser.ErrLastSuperAdmin.Error())
 	case errors.Is(err, domainuser.ErrWeakPassword), errors.Is(err, domainuser.ErrPasswordTooLong),
-		errors.Is(err, domainuser.ErrEmailRequired), errors.Is(err, domainuser.ErrPasswordRequired),
+		errors.Is(err, domainuser.ErrEmailRequired), errors.Is(err, domainuser.ErrInvalidUsername), errors.Is(err, domainuser.ErrPasswordRequired),
 		errors.Is(err, domainuser.ErrPasswordIncorrect), errors.Is(err, domainuser.ErrReasonRequired),
 		errors.Is(err, domainuser.ErrInvalidRole), errors.Is(err, domainuser.ErrSamePassword):
 		return http.StatusBadRequest, gokit.ErrorResponse(http.StatusBadRequest, gokit.MsgSomethingWrong, logID, err.Error())
@@ -453,7 +453,7 @@ func respondUserMutationError(ctx *gin.Context, logID uuid.UUID, err error) {
 // updateSnapshot is the audit view of an update request: the fields it may
 // change, never the current password.
 func updateSnapshot(req dtouser.Update) map[string]any {
-	return map[string]any{"name": req.Name, "email": req.Email, "phone": req.Phone, "role": req.Role}
+	return map[string]any{"name": req.Name, "email": req.Email, "phone": req.Phone, "username": req.Username, "role": req.Role}
 }
 
 // userSnapshot is the audit view of a user: an allow-list of fields, so login
@@ -461,11 +461,12 @@ func updateSnapshot(req dtouser.Update) map[string]any {
 // audit trail.
 func userSnapshot(u domainuser.Users) map[string]any {
 	return map[string]any{
-		"id":    u.ID,
-		"name":  u.Name,
-		"email": u.Email,
-		"phone": u.Phone,
-		"role":  u.Role,
+		"id":       u.ID,
+		"name":     u.Name,
+		"email":    u.Email,
+		"phone":    u.Phone,
+		"username": u.Username,
+		"role":     u.Role,
 	}
 }
 

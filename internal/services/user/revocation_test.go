@@ -7,9 +7,86 @@ import (
 	"testing"
 	"time"
 
+	domainauth "github.com/zazhedho/authkit/internal/domain/auth"
 	domainuser "github.com/zazhedho/authkit/internal/domain/user"
 	dtouser "github.com/zazhedho/authkit/internal/dto/user"
 )
+
+func TestImpersonationPreservesStaleAuthenticationTime(t *testing.T) {
+	admin := domainuser.Users{ID: "admin-1", Name: "Admin", Role: "superadmin"}
+	target := domainuser.Users{ID: "target-1", Name: "Target", Role: "viewer"}
+	svc := newTestUserService(t, &userRepoMock{usersByID: map[string]domainuser.Users{admin.ID: admin, target.ID: target}}, &authRepoMock{}, &roleRepoUserMock{}, &permissionRepoUserMock{})
+	actor := authActor(admin.ID, admin.Name, admin.Role)
+	actor.AuthTime = time.Now().Add(-time.Hour).Truncate(time.Second)
+	actor.AMR = []string{"pwd", "otp", "mfa"}
+	raw, err := svc.ImpersonateUser(context.Background(), actor, target.ID, "case", domainuser.ActorBinding{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	claims, err := testUserTokens(t).Claims(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if claims["auth_time"] != float64(actor.AuthTime.Unix()) {
+		t.Errorf("impersonation auth_time = %v", claims["auth_time"])
+	}
+	assertStaleDenied(t, claims)
+	if got := domainauth.NewFromClaims(claims, nil); len(claims["amr"].([]any)) != 3 || got.AAL != 1 {
+		t.Errorf("impersonation assurance = %+v", got)
+	}
+	impersonated := domainauth.ActorOf(domainauth.NewFromClaims(claims, nil))
+	for _, method := range claims["amr"].([]any) {
+		impersonated.AMR = append(impersonated.AMR, method.(string))
+	}
+	raw, err = svc.StopImpersonation(context.Background(), impersonated, time.Now().UnixMilli())
+	if err != nil {
+		t.Fatal(err)
+	}
+	claims, err = testUserTokens(t).Claims(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if claims["auth_time"] != float64(actor.AuthTime.Unix()) {
+		t.Errorf("restored auth_time = %v", claims["auth_time"])
+	}
+	assertStaleDenied(t, claims)
+	if got := domainauth.NewFromClaims(claims, nil); len(claims["amr"].([]any)) != 3 || got.AAL != 2 {
+		t.Errorf("restored assurance = %+v", got)
+	}
+}
+
+func TestStopImpersonationWithoutAuthTimeStaysNotFresh(t *testing.T) {
+	admin := domainuser.Users{ID: "admin-1", Name: "Admin", Role: "superadmin"}
+	target := domainuser.Users{ID: "target-1", Name: "Target", Role: "viewer"}
+	svc := newTestUserService(t, &userRepoMock{usersByID: map[string]domainuser.Users{admin.ID: admin, target.ID: target}}, &authRepoMock{}, &roleRepoUserMock{}, &permissionRepoUserMock{})
+	raw, err := svc.ImpersonateUser(context.Background(), authActor(admin.ID, admin.Name, admin.Role), target.ID, "case", domainuser.ActorBinding{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	claims, err := testUserTokens(t).Claims(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err = svc.StopImpersonation(context.Background(), domainauth.ActorOf(domainauth.NewFromClaims(claims, nil)), time.Now().UnixMilli())
+	if err != nil {
+		t.Fatal(err)
+	}
+	claims, err = testUserTokens(t).Claims(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := domainauth.NewFromClaims(claims, nil).AuthTime; !got.IsZero() {
+		t.Fatalf("restored token got auth_time %v from an actor without one", got)
+	}
+}
+
+func assertStaleDenied(t *testing.T, claims map[string]any) {
+	t.Helper()
+	authTime, ok := claims["auth_time"].(float64)
+	if !ok || time.Since(time.Unix(int64(authTime), 0)) < 30*time.Minute {
+		t.Fatalf("auth_time %v is not the stale actor time", claims["auth_time"])
+	}
+}
 
 func hashedUser(t *testing.T, id, password string) domainuser.Users {
 	t.Helper()

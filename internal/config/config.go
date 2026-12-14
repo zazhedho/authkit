@@ -4,6 +4,7 @@
 package config
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"time"
@@ -11,6 +12,7 @@ import (
 	"github.com/redis/go-redis/v9"
 	"gorm.io/gorm"
 
+	domainuser "github.com/zazhedho/authkit/internal/domain/user"
 	"github.com/zazhedho/authkit/internal/infrastructure/mailer"
 )
 
@@ -50,6 +52,12 @@ type PasswordResetConfig struct {
 	URLTemplate string
 }
 
+type VerificationConfig struct {
+	Method               string
+	URL                  string
+	RequireVerifiedEmail bool
+}
+
 // LoginLimit configures login attempt limiting.
 type LoginLimit struct {
 	Limit         int
@@ -68,14 +76,21 @@ type FlagKeys struct {
 	PublicRegistration string
 	RegisterOTP        string
 	PasswordResetEmail string
+	EmailVerification  string
 }
 
 // Config is the explicit configuration. DB, AppName and JWTKey are required;
 // other zero values take defaults. OTP.Secret and Reset.Secret have no default
 // and are required when both Redis and Mailer are set.
+type PasswordPolicy = domainuser.PasswordPolicy
+type PasswordChecker = domainuser.PasswordChecker
+
 type Config struct {
-	DB    *gorm.DB              // required
-	Redis redis.UniversalClient // optional; a nil *redis.Client counts as unset
+	Events         EventSink
+	BeforeRegister func(context.Context, string) error
+	PasswordPolicy PasswordPolicy
+	DB             *gorm.DB              // required
+	Redis          redis.UniversalClient // optional; a nil *redis.Client counts as unset
 	// Mailer sends both OTP and reset emails. OTPMailer and ResetMailer, when
 	// set, take precedence for their own flow, so the two can use different
 	// senders or only one can be enabled.
@@ -94,6 +109,7 @@ type Config struct {
 	FailClosedLimiters bool
 	// PhoneLogin lets users sign in with their phone number. Off by default:
 	// phone numbers are not verified.
+	ReservedUsernames  []string
 	PhoneLogin         bool
 	DefaultRole        string // default "viewer"
 	GoogleClientIDs    []string
@@ -104,10 +120,11 @@ type Config struct {
 	// AuthRate is the per-IP limit on the unauthenticated auth routes that have
 	// no limiter of their own: google login, refresh, forgot and reset password,
 	// and the authenticated change-password. Default 30 per minute.
-	AuthRate RateLimit
-	OTP      OTPConfig
-	Reset    PasswordResetConfig
-	Flags    FlagKeys
+	AuthRate     RateLimit
+	OTP          OTPConfig
+	Reset        PasswordResetConfig
+	Verification VerificationConfig
+	Flags        FlagKeys
 }
 
 // String reports whether each secret is set but never prints one, so logging a

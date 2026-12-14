@@ -11,15 +11,18 @@ import (
 	domainuser "github.com/zazhedho/authkit/internal/domain/user"
 )
 
+const verificationTokenPrefix = "verify_email:"
+
 // Config holds the reset timing and limits; Secret keys the stored token
 // hashes and URLTemplate shapes the emailed link.
 type Config struct {
-	TTL         time.Duration
-	Cooldown    time.Duration
-	RateWindow  time.Duration
-	RateLimit   int
-	Secret      string
-	URLTemplate string
+	TTL               time.Duration
+	Cooldown          time.Duration
+	RateWindow        time.Duration
+	RateLimit         int
+	Secret            string
+	URLTemplate       string
+	VerifyURLTemplate string
 }
 
 type Service struct {
@@ -39,8 +42,25 @@ func (s *Service) missingSecret() bool {
 }
 
 func (s *Service) RequestReset(ctx context.Context, email, appName string) error {
+	return s.send(ctx, email, appName, false)
+}
+
+func (s *Service) SendVerifyEmailLink(ctx context.Context, email string) error {
+	return s.send(ctx, email, "", true)
+}
+
+func (s *Service) send(ctx context.Context, email, appName string, verify bool) error {
 	if s == nil || s.Repo == nil || s.Sender == nil || s.missingSecret() {
 		return domainreset.ErrNotConfigured
+	}
+
+	send := s.Sender.SendPasswordReset
+	if verify {
+		sender, ok := s.Sender.(VerificationMailer)
+		if !ok {
+			return domainreset.ErrNotConfigured
+		}
+		send = sender.SendVerifyEmailLink
 	}
 
 	normalizedEmail := domainuser.SanitizeEmail(email)
@@ -48,7 +68,11 @@ func (s *Service) RequestReset(ctx context.Context, email, appName string) error
 		return domainreset.ErrInvalid
 	}
 
-	cooldownTTL, err := s.Repo.GetCooldownTTL(ctx, normalizedEmail)
+	key := normalizedEmail
+	if verify {
+		key = verificationTokenPrefix + normalizedEmail
+	}
+	cooldownTTL, err := s.Repo.GetCooldownTTL(ctx, key)
 	if err != nil {
 		return fmt.Errorf("check cooldown: %w", err)
 	}
@@ -57,7 +81,7 @@ func (s *Service) RequestReset(ctx context.Context, email, appName string) error
 	}
 
 	if s.Config.RateLimit > 0 && s.Config.RateWindow > 0 {
-		count, retryAfter, err := s.Repo.IncrementSendCount(ctx, normalizedEmail, s.Config.RateWindow)
+		count, retryAfter, err := s.Repo.IncrementSendCount(ctx, key, s.Config.RateWindow)
 		if err != nil {
 			return fmt.Errorf("rate limit: %w", err)
 		}
@@ -72,21 +96,28 @@ func (s *Service) RequestReset(ctx context.Context, email, appName string) error
 	}
 
 	hash := hashToken(token, s.Config.Secret)
+	if verify {
+		hash = hashToken(verificationTokenPrefix+token, s.Config.Secret)
+	}
 	if err := s.Repo.SetToken(ctx, hash, normalizedEmail, s.Config.TTL); err != nil {
-		_ = s.Repo.ClearSendCount(ctx, normalizedEmail)
+		_ = s.Repo.ClearSendCount(ctx, key)
 		return fmt.Errorf("store token: %w", err)
 	}
-	if err := s.Repo.SetCooldown(ctx, normalizedEmail, s.Config.Cooldown); err != nil {
+	if err := s.Repo.SetCooldown(ctx, key, s.Config.Cooldown); err != nil {
 		_ = s.Repo.DeleteToken(ctx, hash)
-		_ = s.Repo.ClearSendCount(ctx, normalizedEmail)
+		_ = s.Repo.ClearSendCount(ctx, key)
 		return fmt.Errorf("set cooldown: %w", err)
 	}
 
-	resetURL := buildResetURL(s.Config.URLTemplate, token)
-	if err := s.Sender.SendPasswordReset(ctx, normalizedEmail, token, appName, resetURL, s.Config.TTL); err != nil {
+	template := s.Config.URLTemplate
+	if verify {
+		template = s.Config.VerifyURLTemplate
+	}
+	resetURL := buildResetURL(template, token)
+	if err := send(ctx, normalizedEmail, token, appName, resetURL, s.Config.TTL); err != nil {
 		_ = s.Repo.DeleteToken(ctx, hash)
-		_ = s.Repo.ClearCooldown(ctx, normalizedEmail)
-		_ = s.Repo.ClearSendCount(ctx, normalizedEmail)
+		_ = s.Repo.ClearCooldown(ctx, key)
+		_ = s.Repo.ClearSendCount(ctx, key)
 		return domainreset.ErrDeliveryFailed
 	}
 
@@ -94,6 +125,14 @@ func (s *Service) RequestReset(ctx context.Context, email, appName string) error
 }
 
 func (s *Service) VerifyReset(ctx context.Context, token string) (string, error) {
+	return s.verify(ctx, token, false)
+}
+
+func (s *Service) VerifyEmailLink(ctx context.Context, token string) (string, error) {
+	return s.verify(ctx, token, true)
+}
+
+func (s *Service) verify(ctx context.Context, token string, verify bool) (string, error) {
 	if s == nil || s.Repo == nil || s.missingSecret() {
 		return "", domainreset.ErrNotConfigured
 	}
@@ -104,6 +143,9 @@ func (s *Service) VerifyReset(ctx context.Context, token string) (string, error)
 	}
 
 	hash := hashToken(cleanToken, s.Config.Secret)
+	if verify {
+		hash = hashToken(verificationTokenPrefix+cleanToken, s.Config.Secret)
+	}
 	email, err := s.Repo.ConsumeToken(ctx, hash)
 	if err != nil {
 		if errors.Is(err, domainreset.ErrNotFound) {
@@ -112,8 +154,12 @@ func (s *Service) VerifyReset(ctx context.Context, token string) (string, error)
 		return "", fmt.Errorf("get token: %w", err)
 	}
 
-	_ = s.Repo.ClearCooldown(ctx, email)
-	_ = s.Repo.ClearSendCount(ctx, email)
+	key := email
+	if verify {
+		key = verificationTokenPrefix + email
+	}
+	_ = s.Repo.ClearCooldown(ctx, key)
+	_ = s.Repo.ClearSendCount(ctx, key)
 	return email, nil
 }
 

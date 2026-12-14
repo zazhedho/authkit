@@ -53,7 +53,7 @@ type PermissionRepository interface {
 // TokenIssuer issues and reads the JWTs the user flows need.
 type TokenIssuer interface {
 	Generate(userID, username, role string, after time.Time) (string, error)
-	GenerateNoSession(userID, username, role string, after time.Time) (string, error)
+	GenerateNoSessionFrom(userID, username, role string, after, authTime time.Time, amr []string) (string, error)
 	GenerateImpersonatedBound(userID, username, role string, imp dtoshared.ImpersonationClaims, after time.Time) (string, error)
 	Claims(tokenString string) (map[string]any, error)
 	ExpiresAt(tokenString string) (time.Time, error)
@@ -64,7 +64,19 @@ type SessionRevoker interface {
 	DestroyAllUserSessions(ctx context.Context, userID string) error
 }
 
+type EventEmitter interface {
+	Emit(context.Context, string, string)
+}
+
 // PermissionCache drops a user's cached permission set when their role changes.
 type PermissionCache interface {
 	DeleteUser(ctx context.Context, userIDs ...string)
+}
+
+type EmailVerificationSender interface {
+	SendVerifyEmail(context.Context, string) error
+}
+
+type emailVerificationRepository interface {
+	MarkEmailVerified(context.Context, string) error
 }

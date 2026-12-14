@@ -2,6 +2,8 @@ package otp
 
 import (
 	"context"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -29,5 +31,43 @@ func TestCountersStartTheirWindowAtomically(t *testing.T) {
 	count, retryAfter, err := repo.IncrementSendCount(ctx, email, time.Minute)
 	if err != nil || count != 1 || retryAfter <= 0 {
 		t.Fatalf("send count: count=%d retry=%v err=%v", count, retryAfter, err)
+	}
+}
+
+func TestConsumeOTPIsAtomicAndPreservesReplacement(t *testing.T) {
+	mr := miniredis.RunT(t)
+	client := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = client.Close() })
+	repo := NewRepository(client)
+	ctx := context.Background()
+	const email = "jane@example.com"
+	if err := repo.SetOTP(ctx, email, "hash", time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	var successes atomic.Int32
+	var wg sync.WaitGroup
+	for range 16 {
+		wg.Go(func() {
+			ok, err := repo.ConsumeOTP(ctx, email, "hash")
+			if err != nil {
+				t.Error(err)
+			}
+			if ok {
+				successes.Add(1)
+			}
+		})
+	}
+	wg.Wait()
+	if got := successes.Load(); got != 1 {
+		t.Fatalf("successful consumes = %d, want 1", got)
+	}
+	if err := repo.SetOTP(ctx, email, "replacement", time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := repo.ConsumeOTP(ctx, email, "hash"); err != nil || ok {
+		t.Fatalf("stale consume = %v, %v", ok, err)
+	}
+	if got, err := repo.GetOTP(ctx, email); err != nil || got != "replacement" {
+		t.Fatalf("replacement = %q, %v", got, err)
 	}
 }

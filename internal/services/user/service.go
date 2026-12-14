@@ -19,11 +19,14 @@ import (
 )
 
 type Service struct {
-	UserRepo        Repository
-	BlacklistRepo   TokenRevocations
-	RoleRepo        RoleRepository
-	PermissionRepo  PermissionRepository
-	PermissionCache PermissionCache
+	Events            EventEmitter
+	BeforeRegister    func(context.Context, string) error
+	UserRepo          Repository
+	BlacklistRepo     TokenRevocations
+	RoleRepo          RoleRepository
+	PermissionRepo    PermissionRepository
+	PermissionCache   PermissionCache
+	EmailVerification EmailVerificationSender
 	// sessions, set through Options only, ends a user's sessions after their
 	// credentials change.
 	sessions SessionRevoker
@@ -35,38 +38,50 @@ type Service struct {
 	GoogleVerifier GoogleVerifier
 	// PhoneLogin lets a user sign in with a phone number. Phone numbers are
 	// not verified, so it is off by default.
-	PhoneLogin bool
+	PhoneLogin        bool
+	ReservedUsernames []string
 	// NewID makes record ids; nil uses a UUID v7.
-	NewID func() string
+	NewID          func() string
+	PasswordPolicy domainuser.PasswordPolicy
 }
 
 // Options carries the explicit configuration of Service.
 type Options struct {
-	Tokens          TokenIssuer
-	DefaultRole     string
-	GoogleClientIDs []string
-	GoogleVerifier  GoogleVerifier
-	PhoneLogin      bool
-	PermissionCache PermissionCache
-	Sessions        SessionRevoker
+	Events            EventEmitter
+	BeforeRegister    func(context.Context, string) error
+	EmailVerification EmailVerificationSender
+	Tokens            TokenIssuer
+	DefaultRole       string
+	GoogleClientIDs   []string
+	GoogleVerifier    GoogleVerifier
+	PhoneLogin        bool
+	ReservedUsernames []string
+	PermissionCache   PermissionCache
+	Sessions          SessionRevoker
 	// NewID makes record ids; nil uses a UUID v7.
-	NewID func() string
+	NewID          func() string
+	PasswordPolicy domainuser.PasswordPolicy
 }
 
 func NewService(userRepo Repository, blacklistRepo TokenRevocations, roleRepo RoleRepository, permissionRepo PermissionRepository, opts Options) *Service {
 	return &Service{
-		UserRepo:        userRepo,
-		BlacklistRepo:   blacklistRepo,
-		RoleRepo:        roleRepo,
-		PermissionRepo:  permissionRepo,
-		PermissionCache: opts.PermissionCache,
-		sessions:        opts.Sessions,
-		Tokens:          opts.Tokens,
-		DefaultRole:     opts.DefaultRole,
-		GoogleClientIDs: opts.GoogleClientIDs,
-		GoogleVerifier:  opts.GoogleVerifier,
-		PhoneLogin:      opts.PhoneLogin,
-		NewID:           opts.NewID,
+		Events:            opts.Events,
+		BeforeRegister:    opts.BeforeRegister,
+		UserRepo:          userRepo,
+		EmailVerification: opts.EmailVerification,
+		BlacklistRepo:     blacklistRepo,
+		RoleRepo:          roleRepo,
+		PermissionRepo:    permissionRepo,
+		PermissionCache:   opts.PermissionCache,
+		sessions:          opts.Sessions,
+		Tokens:            opts.Tokens,
+		DefaultRole:       opts.DefaultRole,
+		GoogleClientIDs:   opts.GoogleClientIDs,
+		GoogleVerifier:    opts.GoogleVerifier,
+		PhoneLogin:        opts.PhoneLogin,
+		NewID:             opts.NewID,
+		PasswordPolicy:    opts.PasswordPolicy,
+		ReservedUsernames: opts.ReservedUsernames,
 	}
 }
 
@@ -89,13 +104,17 @@ func (s *Service) defaultRole() string {
 
 // RegisterUser registers the user.
 func (s *Service) RegisterUser(ctx context.Context, req dtouser.Register) (domainuser.Users, error) {
+	username, err := s.normalizeUsername(req.Username)
+	if err != nil {
+		return domainuser.Users{}, err
+	}
 	phone := domainuser.NormalizePhoneTo62(req.Phone)
 	email := domainuser.SanitizeEmail(req.Email)
 
 	if email == "" {
 		return domainuser.Users{}, domainuser.ErrEmailRequired
 	}
-	if err := ValidatePasswordStrength(req.Password); err != nil {
+	if err := (passwordPolicy{s.PasswordPolicy}).Validate(ctx, req.Password, PasswordContext{Name: req.Name, Username: req.Username, Email: email, Phone: req.Phone}); err != nil {
 		return domainuser.Users{}, err
 	}
 	// Hashing comes before the duplicate check so a taken address costs the
@@ -123,6 +142,7 @@ func (s *Service) RegisterUser(ctx context.Context, req dtouser.Register) (domai
 
 	data := domainuser.Users{
 		ID:                s.newID(),
+		Username:          username,
 		Name:              serviceshared.TitleCase(serviceshared.CleanText(req.Name)),
 		Phone:             phone,
 		Email:             email,
@@ -144,13 +164,17 @@ func (s *Service) RegisterUser(ctx context.Context, req dtouser.Register) (domai
 }
 
 func (s *Service) AdminCreateUser(ctx context.Context, actor domainauth.Actor, req dtouser.AdminCreateUser) (domainuser.Users, error) {
+	username, err := s.normalizeUsername(req.Username)
+	if err != nil {
+		return domainuser.Users{}, err
+	}
 	phone := domainuser.NormalizePhoneTo62(req.Phone)
 	email := domainuser.SanitizeEmail(req.Email)
 
 	if email == "" {
 		return domainuser.Users{}, domainuser.ErrEmailRequired
 	}
-	if err := ValidatePasswordStrength(req.Password); err != nil {
+	if err := (passwordPolicy{s.PasswordPolicy}).Validate(ctx, req.Password, PasswordContext{Name: req.Name, Username: req.Username, Email: email, Phone: req.Phone}); err != nil {
 		return domainuser.Users{}, err
 	}
 	hashedPwd, err := hashPassword(req.Password)
@@ -182,6 +206,7 @@ func (s *Service) AdminCreateUser(ctx context.Context, actor domainauth.Actor, r
 
 	data := domainuser.Users{
 		ID:                s.newID(),
+		Username:          username,
 		Name:              serviceshared.TitleCase(serviceshared.CleanText(req.Name)),
 		Phone:             phone,
 		Email:             email,
@@ -230,6 +255,16 @@ func (s *Service) LoginUser(ctx context.Context, req dtouser.Login, metadata dto
 
 	if err = bcrypt.CompareHashAndPassword([]byte(data.Password), []byte(req.Password)); err != nil {
 		return "", domainuser.ErrInvalidCredentials
+	}
+
+	if metadata.RequireVerifiedEmail != nil && data.EmailVerifiedAt == nil {
+		required, err := metadata.RequireVerifiedEmail()
+		if err != nil {
+			return "", err
+		}
+		if required {
+			return "", domainuser.ErrEmailNotVerified
+		}
 	}
 
 	fields := map[string]any{
@@ -336,6 +371,8 @@ func (s *Service) ImpersonateUser(ctx context.Context, actor domainauth.Actor, t
 
 	after := laterOf(derefTime(actorUser.TokensValidAfter), derefTime(targetUser.TokensValidAfter))
 	return s.Tokens.GenerateImpersonatedBound(targetUser.ID, targetUser.Name, targetUser.Role, dtoshared.ImpersonationClaims{
+		AuthTime:         actor.AuthTime,
+		AMR:              actor.AMR,
 		OriginalUserID:   actor.UserID,
 		OriginalUsername: actor.Username,
 		OriginalRole:     actor.Role,
@@ -367,7 +404,7 @@ func (s *Service) StopImpersonation(ctx context.Context, actor domainauth.Actor,
 		return "", domainuser.ErrImpersonatorRevoked
 	}
 
-	return s.Tokens.GenerateNoSession(originalUser.ID, originalUser.Name, originalUser.Role, derefTime(originalUser.TokensValidAfter))
+	return s.Tokens.GenerateNoSessionFrom(originalUser.ID, originalUser.Name, originalUser.Role, derefTime(originalUser.TokensValidAfter), actor.AuthTime, actor.AMR)
 }
 
 func (s *Service) GetUserByID(ctx context.Context, id string) (domainuser.Users, error) {
@@ -442,58 +479,112 @@ func (s *Service) Update(ctx context.Context, actor domainauth.Actor, id string,
 		}
 	}
 
+	fields, revoke, emailChanged, err := s.prepareUpdateFields(ctx, actor, id, self, req, &data)
+	if err != nil {
+		return domainuser.Users{}, err
+	}
+	if len(fields) == 0 {
+		return data, nil
+	}
+	data.UpdatedAt = new(time.Now())
+	return s.persistUpdate(ctx, id, data, fields, revoke, emailChanged)
+}
+
+func (s *Service) prepareUpdateFields(ctx context.Context, actor domainauth.Actor, id string, self bool, req dtouser.Update, data *domainuser.Users) (map[string]any, bool, bool, error) {
 	fields := map[string]any{}
 	revoke := false
 	if req.Name != "" {
 		data.Name = serviceshared.TitleCase(serviceshared.CleanText(req.Name))
 		fields["name"] = data.Name
 	}
-
-	if req.Phone != "" {
-		if phone := domainuser.NormalizePhoneTo62(req.Phone); phone != data.Phone {
-			if err := s.requireOwnPassword(self, data, req.CurrentPassword); err != nil {
-				return domainuser.Users{}, err
-			}
-			if err := s.ensurePhoneFree(ctx, id, phone); err != nil {
-				return domainuser.Users{}, err
-			}
-			data.Phone, data.PhoneVerifiedAt = phone, nil
-			fields["phone"], fields["phone_verified_at"] = phone, nil
-			revoke = revoke || s.PhoneLogin
-		}
+	if err := s.updateUsername(self, req, data, fields); err != nil {
+		return nil, false, false, err
 	}
-
-	if req.Email != "" {
-		email := domainuser.SanitizeEmail(req.Email)
-		if email == "" {
-			return domainuser.Users{}, domainuser.ErrEmailRequired
-		}
-		if email != data.Email {
-			if err := s.requireOwnPassword(self, data, req.CurrentPassword); err != nil {
-				return domainuser.Users{}, err
-			}
-			if err := s.ensureEmailFree(ctx, id, email); err != nil {
-				return domainuser.Users{}, err
-			}
-			data.Email, data.EmailVerifiedAt = email, nil
-			fields["email"], fields["email_verified_at"] = email, nil
-			revoke = true
-		}
-	}
-
-	roleChanged, err := s.applyRoleUpdate(ctx, actor, req.Role, &data)
+	phoneRevokes, err := s.updatePhone(ctx, self, id, req, data, fields)
 	if err != nil {
-		return domainuser.Users{}, err
+		return nil, false, false, err
+	}
+	revoke = phoneRevokes
+	emailChanged, err := s.updateEmail(ctx, self, id, req, data, fields)
+	if err != nil {
+		return nil, false, false, err
+	}
+	revoke = revoke || emailChanged
+	roleChanged, err := s.applyRoleUpdate(ctx, actor, req.Role, data)
+	if err != nil {
+		return nil, false, false, err
 	}
 	if roleChanged {
 		fields["role"], fields["role_id"] = data.Role, *data.RoleID
 		revoke = true
 	}
+	return fields, revoke, emailChanged, nil
+}
 
-	if len(fields) == 0 {
-		return data, nil
+func (s *Service) updateUsername(self bool, req dtouser.Update, data *domainuser.Users, fields map[string]any) error {
+	if req.Username == "" {
+		return nil
 	}
-	data.UpdatedAt = new(time.Now())
+	username, err := s.normalizeUsername(req.Username)
+	if err != nil {
+		return err
+	}
+	if username == nil {
+		return domainuser.ErrInvalidUsername
+	}
+	if data.Username != nil && *data.Username == *username {
+		return nil
+	}
+	if err := s.requireOwnPassword(self, *data, req.CurrentPassword); err != nil {
+		return err
+	}
+	data.Username = username
+	fields["username"] = *username
+	return nil
+}
+
+func (s *Service) updatePhone(ctx context.Context, self bool, id string, req dtouser.Update, data *domainuser.Users, fields map[string]any) (bool, error) {
+	if req.Phone == "" {
+		return false, nil
+	}
+	phone := domainuser.NormalizePhoneTo62(req.Phone)
+	if phone == data.Phone {
+		return false, nil
+	}
+	if err := s.requireOwnPassword(self, *data, req.CurrentPassword); err != nil {
+		return false, err
+	}
+	if err := s.ensurePhoneFree(ctx, id, phone); err != nil {
+		return false, err
+	}
+	data.Phone, data.PhoneVerifiedAt = phone, nil
+	fields["phone"], fields["phone_verified_at"] = phone, nil
+	return s.PhoneLogin, nil
+}
+
+func (s *Service) updateEmail(ctx context.Context, self bool, id string, req dtouser.Update, data *domainuser.Users, fields map[string]any) (bool, error) {
+	if req.Email == "" {
+		return false, nil
+	}
+	email := domainuser.SanitizeEmail(req.Email)
+	if email == "" {
+		return false, domainuser.ErrEmailRequired
+	}
+	if email == data.Email {
+		return false, nil
+	}
+	if err := s.requireOwnPassword(self, *data, req.CurrentPassword); err != nil {
+		return false, err
+	}
+	if err := s.ensureEmailFree(ctx, id, email); err != nil {
+		return false, err
+	}
+	data.Email, data.EmailVerifiedAt = email, nil
+	fields["email"], fields["email_verified_at"] = email, nil
+	return true, nil
+}
+
+func (s *Service) persistUpdate(ctx context.Context, id string, data domainuser.Users, fields map[string]any, revoke, emailChanged bool) (domainuser.Users, error) {
 	if revoke {
 		cutoff, err := s.UserRepo.UpdateFieldsRevoking(ctx, id, fields)
 		if err != nil {
@@ -502,6 +593,11 @@ func (s *Service) Update(ctx context.Context, actor domainauth.Actor, id string,
 		data.TokensValidAfter = &cutoff
 		if err := s.afterRevocation(ctx, id); err != nil {
 			return domainuser.Users{}, err
+		}
+		if emailChanged && s.EmailVerification != nil {
+			if err := s.EmailVerification.SendVerifyEmail(ctx, data.Email); err != nil {
+				logus.Log(logus.LevelError, "Email verification delivery failed")
+			}
 		}
 		return data, nil
 	}
@@ -595,10 +691,6 @@ func (s *Service) ChangePassword(ctx context.Context, id string, req dtouser.Cha
 	if req.CurrentPassword == req.NewPassword {
 		return time.Time{}, domainuser.ErrSamePassword
 	}
-	if err := ValidatePasswordStrength(req.NewPassword); err != nil {
-		return time.Time{}, err
-	}
-
 	data, err := s.UserRepo.GetByID(ctx, id)
 	if err != nil {
 		return time.Time{}, err
@@ -607,6 +699,10 @@ func (s *Service) ChangePassword(ctx context.Context, id string, req dtouser.Cha
 		if errors.Is(err, bcrypt.ErrMismatchedHashAndPassword) {
 			return time.Time{}, domainuser.ErrPasswordIncorrect
 		}
+		return time.Time{}, err
+	}
+
+	if err := (passwordPolicy{s.PasswordPolicy}).Validate(ctx, req.NewPassword, personalContext(data)); err != nil {
 		return time.Time{}, err
 	}
 
@@ -627,11 +723,11 @@ func (s *Service) ChangePassword(ctx context.Context, id string, req dtouser.Cha
 // ResetPasswordByEmail sets a new password for the account with that e-mail,
 // voids its tokens in the same write and ends its sessions.
 func (s *Service) ResetPasswordByEmail(ctx context.Context, email, newPassword string) error {
-	if err := ValidatePasswordStrength(newPassword); err != nil {
-		return err
-	}
 	data, err := s.UserRepo.GetByEmail(ctx, domainuser.SanitizeEmail(email))
 	if err != nil {
+		return err
+	}
+	if err := (passwordPolicy{s.PasswordPolicy}).Validate(ctx, newPassword, personalContext(data)); err != nil {
 		return err
 	}
 	hashedPwd, err := hashPassword(newPassword)
@@ -642,6 +738,9 @@ func (s *Service) ResetPasswordByEmail(ctx context.Context, email, newPassword s
 		"password": hashedPwd, "password_changed_at": time.Now(),
 	}); err != nil {
 		return err
+	}
+	if s.Events != nil {
+		s.Events.Emit(ctx, domainuser.PasswordChanged, data.ID)
 	}
 	return s.afterRevocation(ctx, data.ID)
 }
@@ -704,7 +803,9 @@ func (s *Service) VerifyPassword(ctx context.Context, id, password string) error
 
 // ValidatePassword checks a new password against the strength rules and
 // bcrypt's length limit without storing anything.
-func (s *Service) ValidatePassword(password string) error { return ValidatePasswordStrength(password) }
+func (s *Service) ValidatePassword(password string) error {
+	return (passwordPolicy{s.PasswordPolicy}).Validate(context.Background(), password, PasswordContext{})
+}
 
 func derefTime(t *time.Time) time.Time {
 	if t == nil {
@@ -727,4 +828,12 @@ func hideSuperAdmin(actor domainauth.Actor, target domainuser.Users) error {
 		return domainuser.ErrNotFound
 	}
 	return nil
+}
+
+func (s *Service) MarkEmailVerified(ctx context.Context, email string) error {
+	repo, ok := s.UserRepo.(emailVerificationRepository)
+	if !ok {
+		return fmt.Errorf("email verification repository not configured")
+	}
+	return repo.MarkEmailVerified(ctx, domainuser.SanitizeEmail(email))
 }

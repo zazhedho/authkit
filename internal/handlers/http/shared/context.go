@@ -61,5 +61,13 @@ func contextValue(ctx context.Context, key string) (any, bool) {
 // ActorFrom returns the authenticated caller the services take as an explicit
 // argument, read from the scope the auth middleware put on ctx.
 func ActorFrom(ctx context.Context) domainauth.Actor {
-	return domainauth.ActorOf(domainauth.FromContext(ctx))
+	actor := domainauth.ActorOf(domainauth.FromContext(ctx))
+	if methods, ok := GetAuthData(ctx)["amr"].([]any); ok {
+		for _, method := range methods {
+			if name, ok := method.(string); ok {
+				actor.AMR = append(actor.AMR, name)
+			}
+		}
+	}
+	return actor
 }

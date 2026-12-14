@@ -39,7 +39,9 @@ type AppClaims struct {
 	ActorSessionID string `json:"actor_sid,omitempty"`
 	ActorTokenHash string `json:"actor_th,omitempty"`
 	// IssuedAtMS is iat in milliseconds; the registered iat only has seconds.
-	IssuedAtMS int64 `json:"iat_ms,omitempty"`
+	IssuedAtMS int64    `json:"iat_ms,omitempty"`
+	AMR        []string `json:"amr,omitempty"`
+	AuthTime   int64    `json:"auth_time,omitempty"`
 	*jwt.RegisteredClaims
 }
 

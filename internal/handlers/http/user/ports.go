@@ -81,15 +81,25 @@ type ResetService interface {
 	RestoreReset(ctx context.Context, token, email string) error
 }
 
+type VerificationService interface {
+	Send(context.Context, string) error
+	Verify(context.Context, string, string, string) (string, error)
+}
+
 // AsyncRunner runs background work with the request's context values but not
 // its cancellation. Go returns false when the work was dropped.
 type AsyncRunner interface {
 	Go(ctx context.Context, fn func(ctx context.Context)) bool
 }
 
+type EventEmitter interface {
+	Emit(context.Context, string, string)
+}
+
 // TokenIssuer issues and reads the JWTs the login and refresh flows need.
 type TokenIssuer interface {
 	Generate(userID, username, role string, after time.Time) (string, error)
 	GenerateRefresh(userID, username, role string, after time.Time) (string, error)
+	GenerateFromRefresh(userID, username, role string, after time.Time, source map[string]any, refresh bool) (string, error)
 	Claims(tokenString string) (map[string]any, error)
 }

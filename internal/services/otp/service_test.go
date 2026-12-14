@@ -56,6 +56,12 @@ func (m *otpRepoTestDouble) DeleteOTP(ctx context.Context, email string) error {
 	delete(m.otp, email)
 	return nil
 }
+func (m *otpRepoTestDouble) ConsumeOTP(ctx context.Context, email, hashed string) (bool, error) {
+	if m.otp[email] != hashed {
+		return false, nil
+	}
+	return true, m.DeleteOTP(ctx, email)
+}
 func (m *otpRepoTestDouble) IncrementAttempts(ctx context.Context, email string, ttl time.Duration) (int, error) {
 	if m.incrementAttemptErr != nil {
 		return 0, m.incrementAttemptErr
@@ -107,6 +113,10 @@ func (m *otpSenderTestDouble) SendOTP(ctx context.Context, to, code, appName str
 	m.code = code
 	m.appName = appName
 	return m.err
+}
+
+func (m *otpSenderTestDouble) SendVerifyEmail(ctx context.Context, to, code, appName string, ttl time.Duration) error {
+	return m.SendOTP(ctx, to, code, appName, ttl)
 }
 
 func otpTestConfig() Config {

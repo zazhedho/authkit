@@ -46,6 +46,7 @@ func validConfig() Config {
 
 // legacyEnvNames lists every variable FromEnv reads.
 var legacyEnvNames = []string{
+	"VERIFICATION_METHOD", "VERIFICATION_URL", "REQUIRE_VERIFIED_EMAIL", "CONFIG_EMAIL_VERIFICATION",
 	"APP_NAME",
 	"APP_ENV",
 	"JWT_KEY",
@@ -185,6 +186,7 @@ func TestWithDefaultsMatchesLegacyEnvDefaults(t *testing.T) {
 		PublicRegistration: "auth.public_registration_enabled",
 		RegisterOTP:        "auth.register_otp_enabled",
 		PasswordResetEmail: "auth.password_reset_email_enabled",
+		EmailVerification:  "auth.email_verification_enabled",
 	}
 	if cfg.Flags != wantFlags {
 		t.Fatalf("unexpected flags %+v", cfg.Flags)
@@ -281,7 +283,7 @@ func TestFromEnvReadsLegacyNames(t *testing.T) {
 	if cfg.Reset != wantReset {
 		t.Fatalf("unexpected reset config %+v", cfg.Reset)
 	}
-	if cfg.Flags != (FlagKeys{PublicRegistration: "custom.registration", RegisterOTP: "custom.otp", PasswordResetEmail: "custom.reset_email"}) {
+	if cfg.Flags != (FlagKeys{PublicRegistration: "custom.registration", RegisterOTP: "custom.otp", PasswordResetEmail: "custom.reset_email", EmailVerification: "auth.email_verification_enabled"}) {
 		t.Fatalf("unexpected flags %+v", cfg.Flags)
 	}
 }
@@ -666,5 +668,20 @@ func TestWarnings(t *testing.T) {
 		if strings.Contains(w, testJWTKey) {
 			t.Errorf("warning leaks a secret: %q", w)
 		}
+	}
+}
+
+func TestPasswordPolicyFromEnv(t *testing.T) {
+	clearLegacyEnv(t)
+	for k, v := range map[string]string{"PASSWORD_MIN_LENGTH": "14", "PASSWORD_MAX_LENGTH": "70", "PASSWORD_REQUIRE_COMPOSITION": "false", "PASSWORD_DENY_PERSONAL_INFO": "false", "PASSWORD_DENY_SEQUENCES": "false", "PASSWORD_MAX_REPEATED_DIGITS": "0", "PASSWORD_BREACH_CHECK": "false", "PASSWORD_BREACH_FAIL_CLOSED": "true"} {
+		t.Setenv(k, v)
+	}
+	cfg, err := FromEnv()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := cfg.PasswordPolicy
+	if p.MinLength != 14 || p.MaxLength != 70 || p.RequireComposition == nil || *p.RequireComposition || p.DenyPersonalInfo == nil || *p.DenyPersonalInfo || p.DenySequences == nil || *p.DenySequences || p.MaxRepeatedDigits == nil || *p.MaxRepeatedDigits != 0 || p.BreachCheck == nil || *p.BreachCheck || !p.BreachFailClosed {
+		t.Fatalf("policy = %+v", p)
 	}
 }

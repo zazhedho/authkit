@@ -2,10 +2,18 @@ package shared
 
 import (
 	"context"
+	"reflect"
 	"testing"
 
 	"github.com/gin-gonic/gin"
 )
+
+func TestActorFromPreservesAuthenticationMethods(t *testing.T) {
+	ctx := WithAuthData(context.Background(), map[string]any{"amr": []any{"pwd", "otp", "mfa"}})
+	if got := ActorFrom(ctx).AMR; !reflect.DeepEqual(got, []string{"pwd", "otp", "mfa"}) {
+		t.Fatalf("amr = %v", got)
+	}
+}
 
 func TestGetAuthDataReadsRealGinContext(t *testing.T) {
 	gin.SetMode(gin.TestMode)

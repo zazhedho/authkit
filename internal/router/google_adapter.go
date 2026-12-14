@@ -24,6 +24,7 @@ func verifyGoogle(ctx context.Context, idToken string, clientIDs []string) (serv
 		return serviceuser.GoogleIdentity{}, err
 	}
 	return serviceuser.GoogleIdentity{
+		IssuedAt: id.IssuedAt,
 		Audience: id.Audience, Email: id.Email, EmailVerified: strconv.FormatBool(id.EmailVerified),
 		Name: id.Name, Picture: id.Picture, Subject: id.Subject,
 	}, nil

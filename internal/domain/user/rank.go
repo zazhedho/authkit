@@ -11,6 +11,7 @@ var (
 	ErrRoleAboveActor    = errors.New("access denied: the role holds permissions you do not have")
 	ErrSelfRoleChange    = errors.New("you cannot change your own role")
 	ErrLastSuperAdmin    = errors.New("the last superadmin cannot be deleted or demoted")
+	ErrInvalidUsername   = errors.New("invalid username")
 	ErrEmailRequired     = errors.New("a valid email is required")
 	ErrReasonRequired    = errors.New("a reason is required")
 	ErrPasswordRequired  = errors.New("current password is required")

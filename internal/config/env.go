@@ -45,6 +45,17 @@ func fromEnv(env *envReader) Config {
 		EmailAppName:       env.str("AUTH_EMAIL_APP_NAME"),
 		PermissionCacheTTL: env.duration("PERMISSION_CACHE_TTL", env.seconds("PERMISSION_CACHE_TTL_SECONDS")),
 	}
+	cfg.PasswordPolicy.MinLength = env.integer("PASSWORD_MIN_LENGTH")
+	cfg.PasswordPolicy.MaxLength = env.integer("PASSWORD_MAX_LENGTH")
+	cfg.PasswordPolicy.RequireComposition = env.optionalBool("PASSWORD_REQUIRE_COMPOSITION")
+	cfg.PasswordPolicy.DenyPersonalInfo = env.optionalBool("PASSWORD_DENY_PERSONAL_INFO")
+	cfg.PasswordPolicy.DenySequences = env.optionalBool("PASSWORD_DENY_SEQUENCES")
+	if env.str("PASSWORD_MAX_REPEATED_DIGITS") != "" {
+		n := env.integer("PASSWORD_MAX_REPEATED_DIGITS")
+		cfg.PasswordPolicy.MaxRepeatedDigits = &n
+	}
+	cfg.PasswordPolicy.BreachCheck = env.optionalBool("PASSWORD_BREACH_CHECK")
+	cfg.PasswordPolicy.BreachFailClosed = env.boolean("PASSWORD_BREACH_FAIL_CLOSED")
 	cfg.Login.Limit = env.integer("LOGIN_ATTEMPT_LIMIT")
 	cfg.Login.Window = env.seconds("LOGIN_ATTEMPT_WINDOW_SECONDS")
 	cfg.Login.BlockDuration = env.seconds("LOGIN_BLOCK_DURATION_SECONDS")
@@ -66,10 +77,14 @@ func fromEnv(env *envReader) Config {
 	cfg.Reset.RateLimit = env.integer("RESET_RATE_LIMIT")
 	cfg.Reset.RateWindow = env.duration("RESET_RATE_WINDOW", env.seconds("RESET_RATE_WINDOW_SECONDS"))
 	cfg.Reset.URLTemplate = resetURL
+	cfg.Verification.Method = env.str("VERIFICATION_METHOD")
+	cfg.Verification.URL = env.str("VERIFICATION_URL")
+	cfg.Verification.RequireVerifiedEmail = env.boolean("REQUIRE_VERIFIED_EMAIL")
 
 	cfg.Flags.PublicRegistration = env.str("CONFIG_PUBLIC_REGISTRATION")
 	cfg.Flags.RegisterOTP = env.str("CONFIG_REGISTER_OTP")
 	cfg.Flags.PasswordResetEmail = env.str("CONFIG_PASSWORD_RESET_EMAIL")
+	cfg.Flags.EmailVerification = env.str("CONFIG_EMAIL_VERIFICATION")
 
 	return WithDefaults(cfg)
 }
@@ -167,4 +182,12 @@ func googleClientIDsFromEnv(env *envReader) []string {
 	}
 	add(env.str("GOOGLE_CLIENT_ID"))
 	return ids
+}
+
+func (e *envReader) optionalBool(key string) *bool {
+	if e.str(key) == "" {
+		return nil
+	}
+	b := e.boolean(key)
+	return &b
 }

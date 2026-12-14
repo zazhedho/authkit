@@ -102,13 +102,16 @@ func TestLoginWritesOnlyTheLoginColumnsAndRehashesALowCostHash(t *testing.T) {
 
 func TestPasswordsOver72BytesAreRejected(t *testing.T) {
 	long := "Aa1!" + strings.Repeat("x", 70)
-	if err := ValidatePasswordStrength(long); !errors.Is(err, domainuser.ErrPasswordTooLong) {
+	p := passwordPolicy{}
+	p.MaxLength = 72
+	p.Checker = fakePasswordChecker{}
+	if err := p.Validate(context.Background(), long, PasswordContext{}); !errors.Is(err, domainuser.ErrPasswordTooLong) {
 		t.Fatalf("err = %v, want ErrPasswordTooLong", err)
 	}
-	if err := ValidatePasswordStrength("Aa1!" + strings.Repeat("x", 68)); err != nil {
+	if err := p.Validate(context.Background(), "Aa1!"+strings.Repeat("x", 68), PasswordContext{}); err != nil {
 		t.Fatalf("72 bytes must pass: %v", err)
 	}
-	if err := ValidatePasswordStrength("short"); !errors.Is(err, domainuser.ErrWeakPassword) {
+	if err := p.Validate(context.Background(), "short", PasswordContext{}); !errors.Is(err, domainuser.ErrWeakPassword) {
 		t.Fatalf("err = %v, want ErrWeakPassword", err)
 	}
 }

@@ -114,6 +114,9 @@ type BrevoConfig alias struct
 	field ResetSubject string
 	field AppName string
 type Config alias struct
+	field Events EventSink
+	field BeforeRegister func(context.Context, string) error
+	field PasswordPolicy PasswordPolicy
 	field DB *gorm.io/gorm.DB
 	field Redis github.com/redis/go-redis/v9.UniversalClient
 	field Mailer Mailer
@@ -126,6 +129,7 @@ type Config alias struct
 	field RefreshTokenTTL time.Duration
 	field SessionMaxLifetime time.Duration
 	field FailClosedLimiters bool
+	field ReservedUsernames []string
 	field PhoneLogin bool
 	field DefaultRole string
 	field GoogleClientIDs []string
@@ -136,16 +140,40 @@ type Config alias struct
 	field AuthRate RateLimit
 	field OTP OTPConfig
 	field Reset PasswordResetConfig
+	field Verification VerificationConfig
 	field Flags FlagKeys
 	method (T) GoString() string
 	method (T) String() string
 	method (T) Validate() error
 func ConfigFromEnv() (Config, error)
 var ErrMigrationsDirty error
+type Event alias struct
+	field ID string
+	tag ID json:"id"
+	field Type string
+	tag Type json:"type"
+	field UserID string
+	tag UserID json:"user_id"
+	field Time time.Time
+	tag Time json:"time"
+	field Payload map[string]any
+	tag Payload json:"payload,omitempty"
+const EventEmailVerified untyped string = "email_verified"
+const EventLogin untyped string = "login"
+const EventLoginFailed untyped string = "login_failed"
+const EventMFADisabled untyped string = "mfa_disabled"
+const EventMFAEnabled untyped string = "mfa_enabled"
+const EventMFAReset untyped string = "mfa_reset"
+const EventPasswordChanged untyped string = "password_changed"
+const EventRegister untyped string = "register"
+const EventSessionRevoked untyped string = "session_revoked"
+type EventSink alias interface
+	method Handle(context.Context, Event) error
 type FlagKeys alias struct
 	field PublicRegistration string
 	field RegisterOTP string
 	field PasswordResetEmail string
+	field EmailVerification string
 type Kit struct
 	method (*T) AppConfig() AppConfigService
 	method (*T) Audit() AuditService
@@ -156,6 +184,8 @@ type Kit struct
 	method (*T) LoadPermissions() github.com/gin-gonic/gin.HandlerFunc
 	method (*T) Migrate(ctx context.Context) error
 	method (*T) Mount(r github.com/gin-gonic/gin.IRouter) error
+	method (*T) RequireAAL(level int) github.com/gin-gonic/gin.HandlerFunc
+	method (*T) RequireFresh(maxAge time.Duration) github.com/gin-gonic/gin.HandlerFunc
 	method (*T) Role(allowed ...string) github.com/gin-gonic/gin.HandlerFunc
 type LoginLimit alias struct
 	field Limit int
@@ -178,6 +208,18 @@ type OTPConfig alias struct
 	field Secret string
 type OTPMailer alias interface
 	method SendOTP(ctx context.Context, to string, code string, appName string, ttl time.Duration) error
+type PasswordChecker alias interface
+	method Check(context.Context, string) (bool, error)
+type PasswordPolicy alias struct
+	field MinLength int
+	field MaxLength int
+	field RequireComposition *bool
+	field DenyPersonalInfo *bool
+	field DenySequences *bool
+	field MaxRepeatedDigits *int
+	field BreachCheck *bool
+	field BreachFailClosed bool
+	field Checker PasswordChecker
 type PasswordResetConfig alias struct
 	field TTL time.Duration
 	field Cooldown time.Duration
@@ -196,6 +238,8 @@ const RoleStaff untyped string = "staff"
 const RoleSuperAdmin untyped string = "superadmin"
 const RoleViewer untyped string = "viewer"
 type Scope alias struct
+	field AAL int
+	field AuthTime time.Time
 	field UserID string
 	field Username string
 	field Role string
@@ -215,6 +259,10 @@ type UpdateAppConfig alias struct
 	tag Value json:"value" binding:"required"
 	field IsActive *bool
 	tag IsActive json:"is_active" binding:"omitempty"
+type VerificationConfig alias struct
+	field Method string
+	field URL string
+	field RequireVerifiedEmail bool
 func WithScope(ctx context.Context, scope Scope) context.Context
 reachable type AuditActor struct
 	field UserID *string

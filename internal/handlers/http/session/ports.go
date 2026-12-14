@@ -13,3 +13,7 @@ type Service interface {
 	GetSessionByToken(ctx context.Context, token string) (*domainsession.Session, error)
 	GetSessionBySessionID(ctx context.Context, sessionID string) (*domainsession.Session, error)
 }
+
+type EventEmitter interface {
+	Emit(context.Context, string, string)
+}

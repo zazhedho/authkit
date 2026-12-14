@@ -53,6 +53,7 @@ type Core struct {
 	Middleware *middleware.Middleware
 	Users      httpuser.Service
 	Async      *async.Runner
+	EventAsync *async.Runner
 	Audit      AuditList
 	AppConfig  AppConfigList
 }
@@ -82,9 +83,13 @@ func Wire(cfg config.Config) (*Core, error) {
 
 	auditCore := serviceaudit.NewService(repositoryaudit.NewRepository(db))
 	appConfigCore := serviceappconfig.NewService(repositoryappconfig.NewRepository(db))
-	appConfigCore.SetBoolKeys(cfg.Flags.PublicRegistration, cfg.Flags.RegisterOTP, cfg.Flags.PasswordResetEmail)
+	appConfigCore.SetBoolKeys(cfg.Flags.PublicRegistration, cfg.Flags.RegisterOTP, cfg.Flags.PasswordResetEmail, cfg.Flags.EmailVerification)
 	auditSvc := AuditList{auditCore}
 	appConfigSvc := AppConfigList{appConfigCore}
+
+	runner := async.New(asyncLimit, asyncTimeout)
+	eventRunner := async.New(asyncLimit, asyncTimeout)
+	delivery := newEventDelivery(eventRunner, cfg.Events)
 
 	// Without Redis: no limiters or sessions, and OTP/reset get nil deps. With
 	// Redis but no Mailer only the limiters and sessions are active.
@@ -97,6 +102,7 @@ func Wire(cfg config.Config) (*Core, error) {
 		sessionHdlr       *httpsession.Handler
 		otpSvc            httpuser.OTPService   // nil interface until Redis and a Mailer exist
 		resetSvc          httpuser.ResetService // likewise
+		verificationSvc   httpuser.VerificationService
 	)
 	if cfg.Redis != nil {
 		loginLimiter = ratelimit.NewRedisLoginLimiter(cfg.Redis, cfg.Login.Limit, cfg.Login.Window, cfg.Login.BlockDuration)
@@ -105,22 +111,40 @@ func Wire(cfg config.Config) (*Core, error) {
 		sessions := servicesession.NewService(sessionRepo, cfg.RefreshTokenTTL)
 		sessionSvc, sessionRevoker, sessionIndex = sessions, sessions, sessionRepo
 		sessionHdlr = httpsession.New(sessions, auditSvc)
+		sessionHdlr.Events = delivery
 		if m := config.OTPSender(cfg); m != nil {
-			otpSvc = serviceotp.NewService(repositoryotp.NewRepository(cfg.Redis), m, serviceotp.Config(cfg.OTP))
+			service := serviceotp.NewService(repositoryotp.NewRepository(cfg.Redis), m, serviceotp.Config(cfg.OTP))
+			otpSvc = service
+			if _, ok := m.(serviceotp.VerificationMailer); ok && cfg.Verification.Method == "code" {
+				verificationSvc = verificationService{code: service}
+			}
 		}
 		if m := config.ResetSender(cfg); m != nil {
-			resetSvc = servicereset.NewService(repositoryreset.NewRepository(cfg.Redis), m, servicereset.Config(cfg.Reset))
+			service := servicereset.NewService(repositoryreset.NewRepository(cfg.Redis), m, servicereset.Config{TTL: cfg.Reset.TTL, Cooldown: cfg.Reset.Cooldown, RateWindow: cfg.Reset.RateWindow, RateLimit: cfg.Reset.RateLimit, Secret: cfg.Reset.Secret, URLTemplate: cfg.Reset.URLTemplate, VerifyURLTemplate: cfg.Verification.URL})
+			resetSvc = service
+			if _, ok := m.(servicereset.VerificationMailer); ok && cfg.Verification.Method == "link" {
+				verificationSvc = verificationService{link: service}
+			}
 		}
 	}
 
+	var emailChangeSender serviceuser.EmailVerificationSender
+	if verificationSvc != nil {
+		emailChangeSender = emailChangeVerification{service: verificationSvc, flags: appConfigSvc, key: cfg.Flags.EmailVerification}
+	}
 	userSvc := serviceuser.NewService(userRepo, blacklistRepo, roleRepo, permissionRepo, serviceuser.Options{
-		Tokens:          tokens,
-		DefaultRole:     cfg.DefaultRole,
-		GoogleClientIDs: cfg.GoogleClientIDs,
-		PhoneLogin:      cfg.PhoneLogin,
-		GoogleVerifier:  verifyGoogle,
-		PermissionCache: invalidator,
-		Sessions:        sessionRevoker,
+		Events:            delivery,
+		BeforeRegister:    cfg.BeforeRegister,
+		Tokens:            tokens,
+		PasswordPolicy:    cfg.PasswordPolicy,
+		DefaultRole:       cfg.DefaultRole,
+		GoogleClientIDs:   cfg.GoogleClientIDs,
+		PhoneLogin:        cfg.PhoneLogin,
+		GoogleVerifier:    verifyGoogle,
+		PermissionCache:   invalidator,
+		Sessions:          sessionRevoker,
+		ReservedUsernames: cfg.ReservedUsernames,
+		EmailVerification: emailChangeSender,
 	})
 
 	// One cache serves permission sets and auth states.
@@ -138,13 +162,12 @@ func Wire(cfg config.Config) (*Core, error) {
 	if err != nil {
 		return nil, fmt.Errorf("authkit: middleware: %w", err)
 	}
-	runner := async.New(asyncLimit, asyncTimeout)
-
 	return &Core{
 		Tokens:     tokens,
 		Middleware: authMiddleware,
 		Users:      userSvc,
 		Async:      runner,
+		EventAsync: eventRunner,
 		Audit:      auditSvc,
 		AppConfig:  appConfigSvc,
 		Deps: module.Deps{
@@ -153,22 +176,26 @@ func Wire(cfg config.Config) (*Core, error) {
 			RegisterLimit: registerRateLimit(cfg),
 			AuthLimit:     authRateLimit(cfg),
 			User: httpuser.New(userSvc, sessionSvc, loginLimiter, auditSvc, httpuser.Options{
-				AppConfigService:  appConfigSvc,
-				OTPService:        otpSvc,
-				ResetService:      resetSvc,
-				Tokens:            tokens,
-				Async:             runner,
-				IdentifierLimiter: identifierLimiter,
+				Events:              delivery,
+				BeforeRegister:      cfg.BeforeRegister,
+				AppConfigService:    appConfigSvc,
+				OTPService:          otpSvc,
+				ResetService:        resetSvc,
+				Tokens:              tokens,
+				Async:               runner,
+				IdentifierLimiter:   identifierLimiter,
+				VerificationService: verificationSvc,
 				Settings: httpuser.Settings{
-					AppEnv:             cfg.AppEnv,
-					EmailAppName:       cfg.EmailAppName,
-					AccessTTL:          cfg.AccessTokenTTL,
-					RefreshTTL:         cfg.RefreshTokenTTL,
-					SessionMaxLifetime: cfg.SessionMaxLifetime,
-					FailClosedLimiters: cfg.FailClosedLimiters,
-					OTPCooldown:        cfg.OTP.Cooldown,
-					ResetCooldown:      cfg.Reset.Cooldown,
-					Flags:              httpuser.FlagKeys(cfg.Flags),
+					RequireVerifiedEmail: cfg.Verification.RequireVerifiedEmail,
+					AppEnv:               cfg.AppEnv,
+					EmailAppName:         cfg.EmailAppName,
+					AccessTTL:            cfg.AccessTokenTTL,
+					RefreshTTL:           cfg.RefreshTokenTTL,
+					SessionMaxLifetime:   cfg.SessionMaxLifetime,
+					FailClosedLimiters:   cfg.FailClosedLimiters,
+					OTPCooldown:          cfg.OTP.Cooldown,
+					ResetCooldown:        cfg.Reset.Cooldown,
+					Flags:                httpuser.FlagKeys(cfg.Flags),
 				},
 			}),
 			Role:       httprole.New(servicerole.NewService(roleRepo, permissionRepo, menuRepo, invalidator), auditSvc),

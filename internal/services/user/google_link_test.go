@@ -36,12 +36,43 @@ func googleService(t *testing.T, repo *userRepoMock) (*Service, *revokerDouble) 
 func sp(s string) *string { return &s }
 
 func TestGoogleLoginMatchesBySubjectEvenWhenTheEmailChanged(t *testing.T) {
-	withGoogleIdentity(t, googleTokenInfo{Email: "new-address@example.com", EmailVerified: "true", Subject: "sub-1"})
+	issuedAt := time.Now().Add(-time.Hour).Truncate(time.Second)
+	withGoogleIdentity(t, googleTokenInfo{Email: "new-address@example.com", EmailVerified: "true", Subject: "sub-1", IssuedAt: issuedAt})
 	repo := &userRepoMock{subjectUser: domainuser.Users{ID: "u1", Email: "old@example.com", GoogleSubject: sp("sub-1"), Role: "viewer"}}
 	svc, _ := googleService(t, repo)
-	user, created, err := svc.LoginWithGoogle(context.Background(), dtouser.GoogleLogin{IDToken: "t"}, dtouser.LoginMetadata{}, false)
+	var authTime time.Time
+	user, created, err := svc.LoginWithGoogle(context.Background(), dtouser.GoogleLogin{IDToken: "t"}, dtouser.LoginMetadata{AuthTime: &authTime}, false)
 	if err != nil || created || user.ID != "u1" {
 		t.Fatalf("user=%+v created=%v err=%v", user, created, err)
+	}
+	if !authTime.Equal(issuedAt) {
+		t.Fatalf("auth time = %v", authTime)
+	}
+	if user.EmailVerifiedAt != nil || repo.fields["email_verified_at"] != nil {
+		t.Fatal("Google login verified a different current email")
+	}
+}
+
+func TestGoogleLoginVerifiesOnlyMatchingProviderVerifiedEmail(t *testing.T) {
+	for _, tc := range []struct {
+		name, email, verified string
+		want                  bool
+	}{
+		{"normalized match", " JANE@EXAMPLE.COM ", "true", true},
+		{"unverified", "jane@example.com", "false", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			withGoogleIdentity(t, googleTokenInfo{Email: tc.email, EmailVerified: tc.verified, Subject: "sub-1"})
+			repo := &userRepoMock{subjectUser: domainuser.Users{ID: "u1", Email: "jane@example.com", GoogleSubject: sp("sub-1")}}
+			svc, _ := googleService(t, repo)
+			user, _, err := svc.LoginWithGoogle(context.Background(), dtouser.GoogleLogin{IDToken: "t"}, dtouser.LoginMetadata{}, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if (user.EmailVerifiedAt != nil) != tc.want || (repo.fields["email_verified_at"] != nil) != tc.want {
+				t.Fatalf("verification timestamp = %v, fields = %v", user.EmailVerifiedAt, repo.fields)
+			}
+		})
 	}
 }
 

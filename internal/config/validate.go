@@ -17,6 +17,15 @@ const minSecretLength = 32
 // when both Redis and a mailer are set; otherwise those services are inert.
 func (c Config) Validate() error {
 	c = WithDefaults(c)
+	switch c.Verification.Method {
+	case "code":
+	case "link":
+		if strings.TrimSpace(c.Verification.URL) == "" {
+			return errors.New("authkit: Verification.URL is required for link verification")
+		}
+	default:
+		return errors.New("authkit: unknown Verification.Method")
+	}
 	if c.DB == nil {
 		return errors.New("authkit: DB is required")
 	}

@@ -7,19 +7,21 @@ import (
 )
 
 type Register struct {
+	Username      string `json:"username"`
 	Name          string `json:"name" binding:"required,min=3,max=100"`
 	Email         string `json:"email" binding:"required,email"`
 	Phone         string `json:"phone" binding:"required,min=9,max=15"`
-	Password      string `json:"password" binding:"required,min=8,max=64"`
+	Password      string `json:"password" binding:"required"`
 	OTPCode       string `json:"otp_code" binding:"omitempty,len=6,numeric"`
 	EmailVerified bool   `json:"-"`
 }
 
 type AdminCreateUser struct {
+	Username string `json:"username"`
 	Name     string `json:"name" binding:"required,min=3,max=100"`
 	Email    string `json:"email" binding:"required,email"`
 	Phone    string `json:"phone" binding:"omitempty,min=9,max=15"`
-	Password string `json:"password" binding:"required,min=8,max=64"`
+	Password string `json:"password" binding:"required"`
 	Role     string `json:"role" binding:"required"`
 }
 
@@ -30,8 +32,10 @@ type Login struct {
 }
 
 type LoginMetadata struct {
-	IP        string
-	UserAgent string
+	AuthTime             *time.Time
+	IP                   string
+	UserAgent            string
+	RequireVerifiedEmail func() (bool, error)
 }
 
 type GoogleLogin struct {
@@ -39,17 +43,18 @@ type GoogleLogin struct {
 }
 
 type Update struct {
-	Name  string `json:"name" binding:"omitempty,min=3,max=100"`
-	Email string `json:"email" binding:"omitempty,email"`
-	Phone string `json:"phone" binding:"omitempty,min=9,max=15"`
-	Role  string `json:"role" binding:"omitempty"`
+	Username string `json:"username"`
+	Name     string `json:"name" binding:"omitempty,min=3,max=100"`
+	Email    string `json:"email" binding:"omitempty,email"`
+	Phone    string `json:"phone" binding:"omitempty,min=9,max=15"`
+	Role     string `json:"role" binding:"omitempty"`
 	// CurrentPassword is required when the caller changes their own email or phone.
 	CurrentPassword string `json:"current_password" binding:"omitempty,max=72"`
 }
 
 type ChangePassword struct {
-	CurrentPassword string `json:"current_password" binding:"required,min=8,max=64"`
-	NewPassword     string `json:"new_password" binding:"required,min=8,max=64"`
+	CurrentPassword string `json:"current_password" binding:"required,max=72"`
+	NewPassword     string `json:"new_password" binding:"required"`
 }
 
 type ForgotPasswordRequest struct {
@@ -58,7 +63,7 @@ type ForgotPasswordRequest struct {
 
 type ResetPasswordRequest struct {
 	Token       string `json:"token" binding:"required"`
-	NewPassword string `json:"new_password" binding:"required,min=8,max=64"`
+	NewPassword string `json:"new_password" binding:"required"`
 }
 
 type RefreshTokenRequest struct {
@@ -87,6 +92,7 @@ type DeleteOwn struct {
 // Response is the JSON shape of a user in API responses. Login bookkeeping and
 // metadata are filled only for a superadmin caller.
 type Response struct {
+	Username           *string        `json:"username,omitempty"`
 	ID                 string         `json:"id"`
 	Name               string         `json:"name"`
 	Email              string         `json:"email,omitempty"`
@@ -110,7 +116,7 @@ type Response struct {
 // agent and metadata; pass true for a superadmin caller only.
 func NewResponse(u domainuser.Users, detailed bool) Response {
 	r := Response{
-		ID: u.ID, Name: u.Name, Email: u.Email, Phone: u.Phone, Role: u.Role, RoleID: u.RoleID,
+		ID: u.ID, Username: u.Username, Name: u.Name, Email: u.Email, Phone: u.Phone, Role: u.Role, RoleID: u.RoleID,
 		EmailVerifiedAt: u.EmailVerifiedAt, PhoneVerifiedAt: u.PhoneVerifiedAt, LastLoginAt: u.LastLoginAt,
 		PasswordChangedAt: u.PasswordChangedAt, LoginProvider: u.LoginProvider, AvatarURL: u.AvatarURL,
 		CreatedAt: u.CreatedAt, UpdatedAt: u.UpdatedAt,

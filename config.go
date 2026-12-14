@@ -2,15 +2,37 @@ package authkit
 
 import (
 	"github.com/zazhedho/authkit/internal/config"
+	domainuser "github.com/zazhedho/authkit/internal/domain/user"
+)
+
+type Event = domainuser.Event
+type EventSink = config.EventSink
+
+// Event types delivered to Config.Events.
+const (
+	EventRegister        = domainuser.Register
+	EventLogin           = domainuser.Login
+	EventLoginFailed     = domainuser.LoginFailed
+	EventPasswordChanged = domainuser.PasswordChanged
+	EventEmailVerified   = domainuser.EmailVerified
+	EventMFAEnabled      = domainuser.MFAEnabled
+	EventMFADisabled     = domainuser.MFADisabled
+	EventMFAReset        = domainuser.MFAReset
+	EventSessionRevoked  = domainuser.SessionRevoked
 )
 
 // Config is the explicit configuration; DB, AppName and JWTKey are required.
 // A typed nil Redis or mailer counts as unset.
 type Config = config.Config
 
+type PasswordPolicy = config.PasswordPolicy
+type PasswordChecker = config.PasswordChecker
+
 type OTPConfig = config.OTPConfig
 
 type PasswordResetConfig = config.PasswordResetConfig
+
+type VerificationConfig = config.VerificationConfig
 
 type LoginLimit = config.LoginLimit
 

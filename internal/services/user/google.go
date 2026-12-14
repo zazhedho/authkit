@@ -16,6 +16,7 @@ import (
 
 // GoogleIdentity is what a verified Google ID token says about the account.
 type GoogleIdentity struct {
+	IssuedAt      time.Time
 	Audience      string
 	Email         string
 	EmailVerified string
@@ -49,6 +50,9 @@ func (s *Service) LoginWithGoogle(ctx context.Context, req dtouser.GoogleLogin, 
 	if err != nil {
 		return domainuser.Users{}, false, err
 	}
+	if metadata.AuthTime != nil {
+		*metadata.AuthTime = identity.IssuedAt
+	}
 	subject := strings.TrimSpace(identity.Subject)
 	if subject == "" {
 		return domainuser.Users{}, false, domainuser.ErrGoogleTokenInvalid
@@ -78,7 +82,22 @@ func (s *Service) LoginWithGoogle(ctx context.Context, req dtouser.GoogleLogin, 
 	if !allowRegistration {
 		return domainuser.Users{}, false, domainuser.ErrPublicRegistrationDisabled
 	}
+	if !s.googleRegistrationAllowed(ctx, email) {
+		return domainuser.Users{}, false, domainuser.ErrPublicRegistrationDisabled
+	}
 	return s.registerGoogleUser(ctx, identity, email, subject, metadata)
+}
+
+func (s *Service) googleRegistrationAllowed(ctx context.Context, email string) (allowed bool) {
+	if s.BeforeRegister == nil {
+		return true
+	}
+	defer func() {
+		if recover() != nil {
+			allowed = false
+		}
+	}()
+	return s.BeforeRegister(ctx, email) == nil
 }
 
 // linkGoogleAccount attaches the Google subject to the user who already owns
@@ -153,6 +172,9 @@ func (s *Service) registerGoogleUser(ctx context.Context, identity GoogleIdentit
 	if err := s.UserRepo.Store(ctx, user); err != nil {
 		return domainuser.Users{}, false, err
 	}
+	if s.Events != nil {
+		s.Events.Emit(ctx, domainuser.Register, user.ID)
+	}
 
 	return user, true, nil
 }
@@ -167,7 +189,7 @@ func (s *Service) finishGoogleLogin(ctx context.Context, user domainuser.Users, 
 		"last_login_user_agent": metadata.UserAgent,
 		"login_provider":        "google",
 	}
-	if user.EmailVerifiedAt == nil {
+	if user.EmailVerifiedAt == nil && identity.EmailVerified == "true" && domainuser.SanitizeEmail(user.Email) != "" && domainuser.SanitizeEmail(user.Email) == domainuser.SanitizeEmail(identity.Email) {
 		fields["email_verified_at"] = now
 		user.EmailVerifiedAt = &now
 	}

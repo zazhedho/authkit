@@ -91,6 +91,26 @@ func (s *BrevoSender) SendOTP(ctx context.Context, to, code, appName string, ttl
 	return s.send(ctx, to, s.otpMessage(to, code, appName, ttl))
 }
 
+func (s *BrevoSender) SendVerifyEmail(ctx context.Context, to, code, appName string, ttl time.Duration) error {
+	if strings.TrimSpace(appName) == "" {
+		appName = s.AppName
+	}
+	text := fmt.Sprintf("Your %s email verification code is: %s\nThis code expires in %s.\n", appName, code, ttl)
+	return s.send(ctx, to, buildMultipartMessage(s.From, to, "Verify your email for "+appName, text, "<p>"+html.EscapeString(text)+"</p>"))
+}
+
+func (s *BrevoSender) SendVerifyEmailLink(ctx context.Context, to, token, appName, verifyURL string, ttl time.Duration) error {
+	if strings.TrimSpace(appName) == "" {
+		appName = s.AppName
+	}
+	value := token
+	if verifyURL != "" {
+		value = verifyURL
+	}
+	text := fmt.Sprintf("Verify your %s email: %s\nThis request expires in %s.\n", appName, value, ttl)
+	return s.send(ctx, to, buildMultipartMessage(s.From, to, "Verify your email for "+appName, text, "<p>"+html.EscapeString(text)+"</p>"))
+}
+
 func (s *BrevoSender) otpMessage(to, code, appName string, ttl time.Duration) []byte {
 	if strings.TrimSpace(appName) == "" {
 		appName = s.AppName

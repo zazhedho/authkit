@@ -24,6 +24,7 @@ var baseRoutes = []string{ // "METHOD path", relative to the "/api" group
 	"GET /api/user/register/status", "POST /api/user/register", "POST /api/user/register/otp/send",
 	"POST /api/user/login", "POST /api/user/google/login", "POST /api/user/refresh-token",
 	"POST /api/user/forgot-password", "POST /api/user/reset-password", "POST /api/user/logout",
+	"POST /api/user/verify-email/send", "POST /api/user/verify-email",
 	"GET /api/user", "GET /api/user/:id", "POST /api/user/:id/impersonate",
 	"POST /api/user/stop-impersonation", "PUT /api/user", "PUT /api/user/:id",
 	"PUT /api/user/change/password", "DELETE /api/user", "DELETE /api/user/:id", "POST /api/user",
@@ -93,6 +94,7 @@ func newCore(t *testing.T, mutate func(*config.Config)) (*Core, *testutil.Driver
 	t.Helper()
 	db, drv := testutil.NewDB(t)
 	cfg := config.Config{DB: db, AppName: "testapp", JWTKey: testJWTKey}
+	cfg.PasswordPolicy.Checker = testPasswordChecker{}
 	if mutate != nil {
 		mutate(&cfg)
 	}
@@ -143,8 +145,8 @@ func mountedEngine(t *testing.T, core *Core) *gin.Engine {
 func TestMountRegistersExactlyBaseRoutesWithoutRedis(t *testing.T) {
 	core, _ := newCore(t, nil)
 	requireSameRoutes(t, registeredRoutes(mountedEngine(t, core)), baseRoutes)
-	if len(baseRoutes) != 42 {
-		t.Fatalf("baseRoutes has %d entries, want 42", len(baseRoutes))
+	if len(baseRoutes) != 44 {
+		t.Fatalf("baseRoutes has %d entries, want 44", len(baseRoutes))
 	}
 }
 
@@ -327,6 +329,40 @@ func (p *routeProbe) check(t *testing.T, name string, rp routePermission) {
 var updateRoutes = flag.Bool("update-routes", false, "rewrite the route table golden")
 
 const routesGolden = "testdata/routes.golden"
+
+func TestEmailVerificationRoutesArePublicAndRateLimited(t *testing.T) {
+	core, _ := newCore(t, nil)
+	table := routeTable(t, core)
+	for _, path := range []string{"/api/user/verify-email/send", "/api/user/verify-email"} {
+		prefix := "POST " + path + " -> "
+		found := false
+		for line := range strings.SplitSeq(table, "\n") {
+			if strings.HasPrefix(line, prefix) {
+				found = true
+				if strings.Contains(line, " > auth") || !strings.Contains(line, "limit") {
+					t.Errorf("route has wrong middleware: %s", line)
+				}
+			}
+		}
+		if !found {
+			t.Errorf("missing route POST %s", path)
+		}
+	}
+}
+
+func TestEmailVerificationDisabledReturnsUnavailable(t *testing.T) {
+	core, _ := newCore(t, nil)
+	engine := mountedEngine(t, core)
+	for _, path := range []string{"/api/user/verify-email/send", "/api/user/verify-email"} {
+		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{"email":"jane@example.com","code":"123456"}`))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		engine.ServeHTTP(rec, req)
+		if rec.Code != http.StatusServiceUnavailable {
+			t.Errorf("%s status = %d, want 503", path, rec.Code)
+		}
+	}
+}
 
 // chainToken names one handler of a route's chain by what it is, so the table
 // does not move when the code that builds the middleware does.

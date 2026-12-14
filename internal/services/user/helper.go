@@ -29,26 +29,6 @@ type weakPasswordError string
 func (e weakPasswordError) Error() string        { return string(e) }
 func (e weakPasswordError) Is(target error) bool { return target == domainuser.ErrWeakPassword }
 
-// ValidatePasswordStrength checks length, character classes and bcrypt's limit.
-func ValidatePasswordStrength(password string) error {
-	if len(password) > maxPasswordBytes {
-		return domainuser.ErrPasswordTooLong
-	}
-	switch {
-	case len(password) < 8:
-		return weakPasswordError("password must be at least 8 characters long")
-	case !reLower.MatchString(password):
-		return weakPasswordError("password must contain at least 1 lowercase letter (a-z)")
-	case !reUpper.MatchString(password):
-		return weakPasswordError("password must contain at least 1 uppercase letter (A-Z)")
-	case !reNumber.MatchString(password):
-		return weakPasswordError("password must contain at least 1 number (0-9)")
-	case !reSymbol.MatchString(password):
-		return weakPasswordError("password must contain at least 1 symbol (!@#$%^&*...)")
-	}
-	return nil
-}
-
 func hashPassword(password string) (string, error) {
 	if len(password) > maxPasswordBytes {
 		return "", domainuser.ErrPasswordTooLong
@@ -71,6 +51,7 @@ func buildUserAuthResponse(user domainuser.Users, permissions []string) map[stri
 		"name":                user.Name,
 		"email":               user.Email,
 		"phone":               user.Phone,
+		"username":            user.Username,
 		"role":                user.Role,
 		"permissions":         permissions,
 		"email_verified_at":   user.EmailVerifiedAt,
