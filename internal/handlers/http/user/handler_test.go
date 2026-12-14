@@ -29,10 +29,18 @@ import (
 
 type userServiceTestDouble struct {
 	googleAuthTime time.Time
+	oidcAuthTime   time.Time
+	oidcProvider   string
+	oidcIDToken    string
+	oidcNonce      string
+	oidcCalls      int
+	oidcAllowReg   bool
+	oidcIsNewUser  bool
 	loginToken     string
 	user           domainuser.Users
 	err            error
 	googleErr      error
+	oidcErr        error
 	loginErr       error
 	logoutToken    string
 	logoutTokens   []string
@@ -88,7 +96,12 @@ func (s *userServiceTestDouble) ValidatePassword(password string) error {
 	return nil
 }
 
-func (s *userServiceTestDouble) LoginWithGoogle(ctx context.Context, req dtouser.GoogleLogin, metadata dtouser.LoginMetadata, allowRegistration bool) (domainuser.Users, bool, error) {
+func (s *userServiceTestDouble) LoginWithOIDCToken(ctx context.Context, provider, idToken, nonce string, metadata dtouser.LoginMetadata, allowRegistration bool) (domainuser.Users, bool, error) {
+	s.oidcCalls++
+	s.oidcProvider, s.oidcIDToken, s.oidcNonce, s.oidcAllowReg = provider, idToken, nonce, allowRegistration
+	if s.oidcErr != nil {
+		return domainuser.Users{}, false, s.oidcErr
+	}
 	if s.googleErr != nil {
 		return domainuser.Users{}, false, s.googleErr
 	}
@@ -96,9 +109,12 @@ func (s *userServiceTestDouble) LoginWithGoogle(ctx context.Context, req dtouser
 		return domainuser.Users{}, false, s.err
 	}
 	if metadata.AuthTime != nil {
-		*metadata.AuthTime = s.googleAuthTime
+		*metadata.AuthTime = s.oidcAuthTime
+		if metadata.AuthTime.IsZero() {
+			*metadata.AuthTime = s.googleAuthTime
+		}
 	}
-	return s.user, false, nil
+	return s.user, s.oidcIsNewUser, nil
 }
 func (s *userServiceTestDouble) LogoutUser(ctx context.Context, token string) error {
 	s.logoutToken = token
@@ -478,7 +494,7 @@ func TestUserHandlerAuthTokenFlows(t *testing.T) {
 	handler.Login(ctx)
 	assertUserHandlerStatus(t, rec, http.StatusOK)
 
-	ctx, rec = newUserHandlerTestContext(t, http.MethodPost, "/google/login", `{"id_token":"google-token"}`, nil)
+	ctx, rec = newUserHandlerTestContext(t, http.MethodPost, "/google/login", `{"id_token":"google-token","nonce":"n-1"}`, nil)
 	handler.GoogleLogin(ctx)
 	assertUserHandlerStatus(t, rec, http.StatusOK)
 
@@ -620,7 +636,7 @@ func TestGoogleLoginTokensShareAuthenticationTime(t *testing.T) {
 	handler.Tokens = delayedRefreshTokens{testHandlerTokens()}
 	sessions := &sessionServiceUserHandlerTestDouble{}
 	handler.SessionSvc = sessions
-	ctx, rec := newUserHandlerTestContext(t, http.MethodPost, "/google/login", `{"id_token":"google-token"}`, nil)
+	ctx, rec := newUserHandlerTestContext(t, http.MethodPost, "/google/login", `{"id_token":"google-token","nonce":"n-1"}`, nil)
 	handler.GoogleLogin(ctx)
 	assertUserHandlerStatus(t, rec, http.StatusOK)
 	access, err := testHandlerTokens().Claims(sessions.createdAccess)
@@ -956,8 +972,8 @@ func TestUserHandlerAuthErrorBranches(t *testing.T) {
 	handler.Login(ctx)
 	assertUserHandlerStatus(t, rec, http.StatusInternalServerError)
 
-	handler = New(&userServiceTestDouble{googleErr: domainuser.ErrGoogleNotConfigured}, nil, nil, nil, testHandlerOptions())
-	ctx, rec = newUserHandlerTestContext(t, http.MethodPost, "/google/login", `{"id_token":"token"}`, nil)
+	handler = New(&userServiceTestDouble{googleErr: domainuser.ErrOIDCNotConfigured}, nil, nil, nil, testHandlerOptions())
+	ctx, rec = newUserHandlerTestContext(t, http.MethodPost, "/google/login", `{"id_token":"token","nonce":"n-1"}`, nil)
 	handler.GoogleLogin(ctx)
 	assertUserHandlerStatus(t, rec, http.StatusServiceUnavailable)
 
@@ -1017,6 +1033,121 @@ func TestUserHandlerAuthErrorBranches(t *testing.T) {
 	ctx, rec = newUserHandlerTestContext(t, http.MethodPost, "/logout", "", nil)
 	handler.Logout(ctx)
 	assertUserHandlerStatus(t, rec, http.StatusInternalServerError)
+}
+
+func TestOIDCLoginMapsErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		want int
+	}{
+		{name: "not configured", err: domainuser.ErrOIDCNotConfigured, want: http.StatusServiceUnavailable},
+		{name: "keys unavailable", err: domainuser.ErrOIDCUnavailable, want: http.StatusServiceUnavailable},
+		{name: "unknown provider", err: domainuser.ErrOIDCProviderUnknown, want: http.StatusNotFound},
+		{name: "invalid token", err: domainuser.ErrOIDCTokenInvalid, want: http.StatusUnauthorized},
+		{name: "email missing", err: domainuser.ErrOIDCEmailMissing, want: http.StatusUnauthorized},
+		{name: "email unverified", err: domainuser.ErrOIDCEmailUnverified, want: http.StatusUnauthorized},
+		{name: "registration disabled", err: domainuser.ErrPublicRegistrationDisabled, want: http.StatusForbidden},
+		{name: "credential conflict", err: domainuser.ErrDuplicate, want: http.StatusConflict},
+		{name: "email linking disabled", err: domainuser.ErrOIDCLinkNotAllowed, want: http.StatusConflict},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			handler := New(&userServiceTestDouble{oidcErr: tc.err}, nil, nil, nil, testHandlerOptions())
+			ctx, rec := newUserHandlerTestContext(t, http.MethodPost, "/oidc/work-id/login", `{"id_token":"token","nonce":"n-1"}`, nil)
+			ctx.Params = gin.Params{{Key: "provider", Value: "work-id"}}
+			handler.OIDCLogin(ctx)
+			assertUserHandlerStatus(t, rec, tc.want)
+			if errors.Is(tc.err, domainuser.ErrOIDCTokenInvalid) && !strings.Contains(rec.Body.String(), "Invalid OIDC token.") {
+				t.Fatalf("response = %s", rec.Body.String())
+			}
+			if errors.Is(tc.err, domainuser.ErrOIDCLinkNotAllowed) && !strings.Contains(rec.Body.String(), "Account already exists. Sign in with your existing method.") {
+				t.Fatalf("response = %s", rec.Body.String())
+			}
+		})
+	}
+}
+
+func TestOIDCLoginRequiresNonceBeforeService(t *testing.T) {
+	service := &userServiceTestDouble{}
+	handler := New(service, nil, nil, nil, testHandlerOptions())
+	ctx, rec := newUserHandlerTestContext(t, http.MethodPost, "/oidc/work-id/login", `{"id_token":"signed-token"}`, nil)
+	ctx.Params = gin.Params{{Key: "provider", Value: "work-id"}}
+
+	handler.OIDCLogin(ctx)
+
+	assertUserHandlerStatus(t, rec, http.StatusBadRequest)
+	if service.oidcCalls != 0 {
+		t.Fatalf("service calls = %d, want 0", service.oidcCalls)
+	}
+}
+
+func TestOIDCLoginUnknownProviderDoesNotEnumerateProviders(t *testing.T) {
+	service := &userServiceTestDouble{oidcErr: domainuser.ErrOIDCProviderUnknown}
+	handler := New(service, nil, nil, nil, testHandlerOptions())
+	ctx, rec := newUserHandlerTestContext(t, http.MethodPost, "/oidc/private-provider/login", `{"id_token":"signed-token","nonce":"n-1"}`, nil)
+	ctx.Params = gin.Params{{Key: "provider", Value: "private-provider"}}
+
+	handler.OIDCLogin(ctx)
+
+	assertUserHandlerStatus(t, rec, http.StatusNotFound)
+	if strings.Contains(rec.Body.String(), "private-provider") {
+		t.Fatalf("response reveals provider name: %s", rec.Body.String())
+	}
+}
+
+func TestOIDCLoginReturnsProviderAndNewUser(t *testing.T) {
+	service := &userServiceTestDouble{
+		user:          domainuser.Users{ID: "user-1", Name: "Jane Doe", Email: "jane@example.com", Role: "viewer"},
+		oidcAuthTime:  time.Now().Add(-time.Hour).Truncate(time.Second),
+		oidcIsNewUser: true,
+	}
+	handler := New(service, nil, nil, nil, testHandlerOptions())
+	ctx, rec := newUserHandlerTestContext(t, http.MethodPost, "/oidc/work-id/login", `{"id_token":"signed-token","nonce":"n-1"}`, nil)
+	ctx.Params = gin.Params{{Key: "provider", Value: "work-id"}}
+
+	handler.OIDCLogin(ctx)
+
+	assertUserHandlerStatus(t, rec, http.StatusOK)
+	if service.oidcProvider != "work-id" || service.oidcIDToken != "signed-token" || service.oidcNonce != "n-1" || !service.oidcAllowReg {
+		t.Fatalf("OIDC service request = provider %q token %q nonce %q allowRegistration %v", service.oidcProvider, service.oidcIDToken, service.oidcNonce, service.oidcAllowReg)
+	}
+	var body struct {
+		Message string         `json:"message"`
+		Data    map[string]any `json:"data"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body.Message != "OIDC registration success" || body.Data["provider"] != "work-id" || body.Data["is_new_user"] != true {
+		t.Fatalf("response = %+v", body)
+	}
+}
+
+func TestGoogleLoginAliasesOIDCLogin(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		call func(*Handler, *gin.Context)
+	}{
+		{"generic", func(h *Handler, c *gin.Context) {
+			c.Params = gin.Params{{Key: "provider", Value: "google"}}
+			h.OIDCLogin(c)
+		}},
+		{"google alias", func(h *Handler, c *gin.Context) { h.GoogleLogin(c) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			service := &userServiceTestDouble{user: domainuser.Users{ID: "user-1", Name: "Jane Doe", Email: "jane@example.com", Role: "viewer"}}
+			handler := New(service, nil, nil, nil, testHandlerOptions())
+			ctx, rec := newUserHandlerTestContext(t, http.MethodPost, "/user/google/login", `{"id_token":"signed-token","nonce":"n-1"}`, nil)
+			tc.call(handler, ctx)
+			assertUserHandlerStatus(t, rec, http.StatusOK)
+			if service.oidcCalls != 1 || service.oidcProvider != "google" || service.oidcIDToken != "signed-token" || service.oidcNonce != "n-1" {
+				t.Fatalf("OIDC service request = %+v", service)
+			}
+			if !strings.Contains(rec.Body.String(), `"provider":"google"`) || !strings.Contains(rec.Body.String(), "OIDC login success") {
+				t.Fatalf("response = %s", rec.Body.String())
+			}
+		})
+	}
 }
 
 func TestUserHandlerOTPErrorBranches(t *testing.T) {

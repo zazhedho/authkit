@@ -58,6 +58,21 @@ func TestPostgresCredentialCascadeAndUniqueIdentifier(t *testing.T) {
 	}
 }
 
+func TestPostgresOIDCIdentityUniquePerIssuerAndUser(t *testing.T) {
+	db, repo, userID := credentialPostgres(t)
+	createCredential(t, repo, userID, "oidc", "https://issuer.example|subject-1")
+	if err := repo.Create(t.Context(), &domaincredential.Credential{UserID: userID, Type: "oidc", Identifier: "https://issuer.example|subject-2"}); !errors.Is(err, domaincredential.ErrDuplicate) {
+		t.Fatalf("second subject for one issuer: %v, want duplicate", err)
+	}
+	createCredential(t, repo, userID, "oidc", "https://other-issuer.example|subject-1")
+
+	otherUserID := uuid.NewString()
+	if err := db.Exec(`INSERT INTO users (id, name, email, password) VALUES (?, 'Test', ?, 'hash')`, otherUserID, otherUserID+"@example.com").Error; err != nil {
+		t.Fatal(err)
+	}
+	createCredential(t, repo, otherUserID, "oidc", "https://issuer.example|subject-2")
+}
+
 func TestPostgresCredentialFailuresAreAtomicAndBackoffGrows(t *testing.T) {
 	db, repo, userID := credentialPostgres(t)
 	item := createCredential(t, repo, userID, "totp", "")

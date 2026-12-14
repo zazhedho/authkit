@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"log"
 	"time"
 
 	"gorm.io/gorm"
@@ -20,6 +21,7 @@ import (
 	"github.com/zazhedho/authkit/internal/infrastructure/async"
 	cachepermission "github.com/zazhedho/authkit/internal/infrastructure/cache/permission"
 	inframfa "github.com/zazhedho/authkit/internal/infrastructure/mfa"
+	"github.com/zazhedho/authkit/internal/infrastructure/oidc"
 	"github.com/zazhedho/authkit/internal/infrastructure/ratelimit"
 	"github.com/zazhedho/authkit/internal/infrastructure/token"
 	repositoryappconfig "github.com/zazhedho/authkit/internal/repositories/appconfig"
@@ -28,6 +30,7 @@ import (
 	repositorycredential "github.com/zazhedho/authkit/internal/repositories/credential"
 	repositorymenu "github.com/zazhedho/authkit/internal/repositories/menu"
 	repositorymfatoken "github.com/zazhedho/authkit/internal/repositories/mfatoken"
+	repositoryoidcreplay "github.com/zazhedho/authkit/internal/repositories/oidcreplay"
 	repositoryotp "github.com/zazhedho/authkit/internal/repositories/otp"
 	repositorypermission "github.com/zazhedho/authkit/internal/repositories/permission"
 	repositoryreset "github.com/zazhedho/authkit/internal/repositories/reset"
@@ -97,7 +100,8 @@ func Wire(cfg config.Config) (*Core, error) {
 
 	runner := async.New(asyncLimit, asyncTimeout)
 	userRepo := repositoryuser.NewRepository(cfg.DB)
-	mfaService, err := newMFAService(cfg, tokens, userRepo, runner)
+	credentialRepo := repositorycredential.NewRepository(cfg.DB)
+	mfaService, err := newMFAService(cfg, tokens, credentialRepo, userRepo, runner)
 	if err != nil {
 		return nil, err
 	}
@@ -127,17 +131,20 @@ func Wire(cfg config.Config) (*Core, error) {
 	userSvc := serviceuser.NewService(userRepo, blacklistRepo, roleRepo, permissionRepo, serviceuser.Options{
 		Events:            delivery,
 		BeforeRegister:    cfg.BeforeRegister,
+		Credentials:       credentialRepo,
 		Tokens:            tokens,
 		PasswordPolicy:    cfg.PasswordPolicy,
 		DefaultRole:       cfg.DefaultRole,
-		GoogleClientIDs:   cfg.GoogleClientIDs,
 		PhoneLogin:        cfg.PhoneLogin,
-		GoogleVerifier:    verifyGoogle,
 		PermissionCache:   invalidator,
 		Sessions:          optional.sessionRevoker,
 		ReservedUsernames: cfg.ReservedUsernames,
 		EmailVerification: emailChangeSender,
 	})
+	oidcUserSvc, err := newOIDCLoginAdapter(cfg, userSvc)
+	if err != nil {
+		return nil, err
+	}
 
 	// One cache serves permission sets and auth states.
 	cache := cachepermission.New(cfg.Redis)
@@ -158,7 +165,7 @@ func Wire(cfg config.Config) (*Core, error) {
 		MFA:        mfaService,
 		Tokens:     tokens,
 		Middleware: authMiddleware,
-		Users:      userSvc,
+		Users:      oidcUserSvc,
 		Async:      runner,
 		EventAsync: eventRunner,
 		Audit:      auditSvc,
@@ -175,7 +182,7 @@ func Wire(cfg config.Config) (*Core, error) {
 			),
 			RegisterLimit: registerRateLimit(cfg),
 			AuthLimit:     authRateLimit(cfg),
-			User: httpuser.New(userSvc, optional.sessionSvc, optional.loginLimiter, auditSvc, httpuser.Options{
+			User: httpuser.New(oidcUserSvc, optional.sessionSvc, optional.loginLimiter, auditSvc, httpuser.Options{
 				MFA:                 optional.loginMFA,
 				Events:              delivery,
 				BeforeRegister:      cfg.BeforeRegister,
@@ -209,7 +216,31 @@ func Wire(cfg config.Config) (*Core, error) {
 	}, nil
 }
 
-func newMFAService(cfg config.Config, tokens *token.Tokens, userRepo *repositoryuser.Repository, runner *async.Runner) (*servicemfa.Service, error) {
+func newOIDCLoginAdapter(cfg config.Config, userSvc *serviceuser.Service) (*oidcLoginAdapter, error) {
+	providers, err := config.ResolvedOIDCProviders(cfg)
+	if err != nil {
+		return nil, fmt.Errorf("authkit: OIDC providers: %w", err)
+	}
+	verifiers := make(map[string]oidcVerifier, len(providers))
+	linkByEmail := make(map[string]bool, len(providers))
+	for _, provider := range providers {
+		verifier, err := oidc.NewVerifier(oidcProviderForVerifier(provider), oidcHTTPClient())
+		if err != nil {
+			return nil, fmt.Errorf("authkit: OIDC provider %q: %w", provider.Name, err)
+		}
+		verifiers[provider.Name] = verifier
+		linkByEmail[provider.Name] = provider.LinkByEmail == nil || *provider.LinkByEmail
+	}
+	var replayStore oidcReplayStore
+	if cfg.Redis != nil {
+		replayStore = repositoryoidcreplay.NewRepository(cfg.Redis)
+	} else if len(providers) != 0 {
+		log.Printf("WARNING: OIDC replay protection is disabled because Redis is not configured")
+	}
+	return &oidcLoginAdapter{Service: userSvc, verifiers: verifiers, linkByEmail: linkByEmail, replayStore: replayStore}, nil
+}
+
+func newMFAService(cfg config.Config, tokens *token.Tokens, credentialRepo *repositorycredential.Repository, userRepo *repositoryuser.Repository, runner *async.Runner) (*servicemfa.Service, error) {
 	if !cfg.MFA.Enabled {
 		return nil, nil
 	}
@@ -233,7 +264,7 @@ func newMFAService(cfg config.Config, tokens *token.Tokens, userRepo *repository
 	if appName == "" {
 		appName = cfg.AppName
 	}
-	service, err := servicemfa.NewService(servicemfa.Dependencies{Repository: repositorycredential.NewRepository(cfg.DB), KeyRing: ring, TOTP: mfaCrypto{}, BackupCodes: mfaCrypto{}, Issuer: cfg.MFA.Issuer, Clock: time.Now, Notifier: mfaNotifier{users: userRepo, mailer: noticeMailer, appName: appName, runner: runner}, NotFound: gorm.ErrRecordNotFound, ChallengeTokens: mfaChallengeTokens{tokens}, ChallengeStore: repositorymfatoken.NewRepository(cfg.Redis), ChallengeUsers: mfaChallengeUsers{userRepo}})
+	service, err := servicemfa.NewService(servicemfa.Dependencies{Repository: credentialRepo, KeyRing: ring, TOTP: mfaCrypto{}, BackupCodes: mfaCrypto{}, Issuer: cfg.MFA.Issuer, Clock: time.Now, Notifier: mfaNotifier{users: userRepo, mailer: noticeMailer, appName: appName, runner: runner}, NotFound: gorm.ErrRecordNotFound, ChallengeTokens: mfaChallengeTokens{tokens}, ChallengeStore: repositorymfatoken.NewRepository(cfg.Redis), ChallengeUsers: mfaChallengeUsers{userRepo}})
 	if err != nil {
 		return nil, fmt.Errorf("authkit: MFA service: %w", err)
 	}

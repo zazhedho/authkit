@@ -81,7 +81,7 @@ func TestGoogleLoginWithVerifiedEmailIgnoresLocalRequirement(t *testing.T) {
 	h.AppConfigService = &appConfigServiceUserTestDouble{enabled: true}
 	now := time.Now()
 	h.Service.(*userServiceTestDouble).user.EmailVerifiedAt = &now
-	ctx, rec := newUserHandlerTestContext(t, http.MethodPost, "/google/login", `{"id_token":"example"}`, nil)
+	ctx, rec := newUserHandlerTestContext(t, http.MethodPost, "/google/login", `{"id_token":"example","nonce":"n-1"}`, nil)
 	h.GoogleLogin(ctx)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())

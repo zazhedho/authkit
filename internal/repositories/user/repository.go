@@ -57,7 +57,6 @@ var updatableFields = map[string]struct{}{
 	"last_login_ip":         {},
 	"last_login_user_agent": {},
 	"login_provider":        {},
-	"google_subject":        {},
 	"metadata":              {},
 	"updated_at":            {},
 }
@@ -75,10 +74,27 @@ func (r *Repository) UpdateFieldsRevoking(ctx context.Context, id string, fields
 	return r.write(ctx, id, fields, true)
 }
 
+func (r *Repository) UpdateFieldsIfEmailMatches(ctx context.Context, id, email string, fields map[string]any) error {
+	_, err := r.writeIfEmailMatches(ctx, id, email, fields, false)
+	return err
+}
+
+func (r *Repository) UpdateFieldsRevokingIfEmailMatches(ctx context.Context, id, email string, fields map[string]any) (time.Time, error) {
+	return r.writeIfEmailMatches(ctx, id, email, fields, true)
+}
+
 // idCondition is the where clause that selects one user by id.
 const idCondition = "id = ?"
 
 func (r *Repository) write(ctx context.Context, id string, fields map[string]any, revoke bool) (time.Time, error) {
+	return r.writeConditional(ctx, id, nil, fields, revoke)
+}
+
+func (r *Repository) writeIfEmailMatches(ctx context.Context, id, email string, fields map[string]any, revoke bool) (time.Time, error) {
+	return r.writeConditional(ctx, id, &email, fields, revoke)
+}
+
+func (r *Repository) writeConditional(ctx context.Context, id string, email *string, fields map[string]any, revoke bool) (time.Time, error) {
 	updates, err := buildUpdates(fields, revoke)
 	if err != nil {
 		return time.Time{}, err
@@ -94,7 +110,7 @@ func (r *Repository) write(ctx context.Context, id string, fields map[string]any
 			}
 		}
 		var err error
-		cutoff, err = applyUpdates(tx, id, updates, revoke)
+		cutoff, err = applyUpdates(tx, id, email, updates, revoke)
 		return err
 	})
 	return cutoff, translateErr(err)
@@ -102,9 +118,12 @@ func (r *Repository) write(ctx context.Context, id string, fields map[string]any
 
 // applyUpdates writes the columns and, with revoke, returns the cut-off the
 // database stamped into tokens_valid_after.
-func applyUpdates(tx *gorm.DB, id string, updates map[string]any, revoke bool) (time.Time, error) {
+func applyUpdates(tx *gorm.DB, id string, email *string, updates map[string]any, revoke bool) (time.Time, error) {
 	var row domainuser.Users
 	query := tx.Model(&row).Where(idCondition, id)
+	if email != nil {
+		query = query.Where("email = ?", *email)
+	}
 	if revoke {
 		query = query.Clauses(clause.Returning{Columns: []clause.Column{{Name: "tokens_valid_after"}}})
 	}
@@ -161,13 +180,6 @@ func guardLastSuperAdmin(tx *gorm.DB, id string) error {
 		return domainuser.ErrLastSuperAdmin
 	}
 	return nil
-}
-
-// GetByGoogleSubject returns the live user linked to a Google "sub".
-func (r *Repository) GetByGoogleSubject(ctx context.Context, subject string) (domainuser.Users, error) {
-	var ret domainuser.Users
-	err := r.DB.WithContext(ctx).Where("google_subject = ?", subject).First(&ret).Error
-	return ret, translateErr(err)
 }
 
 // Delete soft-deletes a user. Deleting the last superadmin is refused.

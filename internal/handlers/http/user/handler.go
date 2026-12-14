@@ -457,10 +457,18 @@ func (h *Handler) Login(ctx *gin.Context) {
 	ctx.JSON(http.StatusOK, res)
 }
 
+func (h *Handler) OIDCLogin(ctx *gin.Context) {
+	h.loginWithOIDC(ctx, ctx.Param("provider"))
+}
+
 func (h *Handler) GoogleLogin(ctx *gin.Context) {
-	var req dtouser.GoogleLogin
+	h.loginWithOIDC(ctx, "google")
+}
+
+func (h *Handler) loginWithOIDC(ctx *gin.Context, provider string) {
+	var req dtouser.OIDCLogin
 	logID := gokit.RequestID(ctx)
-	logPrefix := "[UserHandler][GoogleLogin]"
+	logPrefix := "[UserHandler][OIDCLogin]"
 	reqCtx := ctx.Request.Context()
 	if !gokit.BindJSON(ctx, logID, logPrefix, &req) {
 		return
@@ -472,7 +480,7 @@ func (h *Handler) GoogleLogin(ctx *gin.Context) {
 	}
 
 	var authTime time.Time
-	user, isNewUser, err := h.Service.LoginWithGoogle(reqCtx, req, dtouser.LoginMetadata{
+	user, isNewUser, err := h.Service.LoginWithOIDCToken(reqCtx, provider, req.IDToken, req.Nonce, dtouser.LoginMetadata{
 		AuthTime:  &authTime,
 		IP:        ctx.ClientIP(),
 		UserAgent: ctx.Request.UserAgent(),
@@ -483,33 +491,47 @@ func (h *Handler) GoogleLogin(ctx *gin.Context) {
 			Action:       domainaudit.ActionLogin,
 			Resource:     "auth",
 			Status:       domainaudit.StatusFailed,
-			Message:      "Google login failed",
+			Message:      "OIDC login failed",
 			ErrorMessage: err.Error(),
 			AfterData: map[string]any{
-				"provider": "google",
+				"provider": provider,
 			},
 		})
 
 		statusCode := http.StatusBadRequest
 		switch {
-		case errors.Is(err, domainuser.ErrGoogleNotConfigured):
+		case errors.Is(err, domainuser.ErrOIDCNotConfigured), errors.Is(err, domainuser.ErrOIDCUnavailable):
 			statusCode = http.StatusServiceUnavailable
-		case errors.Is(err, domainuser.ErrGoogleTokenInvalid), errors.Is(err, domainuser.ErrGoogleEmailMissing):
+		case errors.Is(err, domainuser.ErrOIDCProviderUnknown):
+			statusCode = http.StatusNotFound
+		case errors.Is(err, domainuser.ErrOIDCTokenInvalid), errors.Is(err, domainuser.ErrOIDCEmailMissing), errors.Is(err, domainuser.ErrOIDCEmailUnverified):
 			statusCode = http.StatusUnauthorized
 		case errors.Is(err, domainuser.ErrPublicRegistrationDisabled):
 			statusCode = http.StatusForbidden
+		case errors.Is(err, domainuser.ErrDuplicate), errors.Is(err, domainuser.ErrOIDCLinkNotAllowed):
+			statusCode = http.StatusConflict
 		}
 
 		res := gokit.InternalServerError(logID)
 		switch {
-		case errors.Is(err, domainuser.ErrGoogleNotConfigured):
-			res = gokit.ErrorResponse(statusCode, gokit.MsgSomethingWrong, logID, "Google login is not configured.")
-		case errors.Is(err, domainuser.ErrGoogleTokenInvalid):
-			res = gokit.ErrorResponse(statusCode, gokit.MsgSomethingWrong, logID, "Invalid Google token.")
-		case errors.Is(err, domainuser.ErrGoogleEmailMissing):
-			res = gokit.ErrorResponse(statusCode, gokit.MsgSomethingWrong, logID, "Google account email is not available.")
+		case errors.Is(err, domainuser.ErrOIDCProviderUnknown):
+			res = gokit.ErrorResponse(statusCode, gokit.MsgNotFound, logID, "OIDC provider is not available.")
+		case errors.Is(err, domainuser.ErrOIDCUnavailable):
+			res = gokit.ErrorResponse(statusCode, gokit.MsgSomethingWrong, logID, "OIDC login is unavailable.")
+		case errors.Is(err, domainuser.ErrOIDCNotConfigured):
+			res = gokit.ErrorResponse(statusCode, gokit.MsgSomethingWrong, logID, "OIDC login is not configured.")
+		case errors.Is(err, domainuser.ErrOIDCTokenInvalid):
+			res = gokit.ErrorResponse(statusCode, gokit.MsgSomethingWrong, logID, "Invalid OIDC token.")
+		case errors.Is(err, domainuser.ErrOIDCEmailMissing):
+			res = gokit.ErrorResponse(statusCode, gokit.MsgSomethingWrong, logID, "OIDC account email is not available.")
+		case errors.Is(err, domainuser.ErrOIDCEmailUnverified):
+			res = gokit.ErrorResponse(statusCode, gokit.MsgSomethingWrong, logID, "OIDC account email is not verified.")
 		case errors.Is(err, domainuser.ErrPublicRegistrationDisabled):
 			res = gokit.Forbidden(logID, publicRegistrationDisabledMessage)
+		case errors.Is(err, domainuser.ErrDuplicate):
+			res = gokit.ErrorResponse(statusCode, gokit.MsgExists, logID, "account already exists.")
+		case errors.Is(err, domainuser.ErrOIDCLinkNotAllowed):
+			res = gokit.ErrorResponse(statusCode, gokit.MsgExists, logID, "Account already exists. Sign in with your existing method.")
 		}
 		ctx.JSON(statusCode, res)
 		return
@@ -548,9 +570,9 @@ func (h *Handler) GoogleLogin(ctx *gin.Context) {
 	}
 	h.emit(reqCtx, domainuser.Login, user.ID)
 
-	successMessage := "Google login success"
+	successMessage := "OIDC login success"
 	if isNewUser {
-		successMessage = "Google registration success"
+		successMessage = "OIDC registration success"
 	}
 
 	h.WriteAudit(ctx, domainaudit.AuditEvent{
@@ -562,7 +584,7 @@ func (h *Handler) GoogleLogin(ctx *gin.Context) {
 		Status:      domainaudit.StatusSuccess,
 		Message:     successMessage,
 		AfterData: map[string]any{
-			"provider":    "google",
+			"provider":    provider,
 			"email":       user.Email,
 			"is_new_user": isNewUser,
 		},
@@ -570,7 +592,7 @@ func (h *Handler) GoogleLogin(ctx *gin.Context) {
 
 	data := h.buildAuthTokenResponse(accessToken, refreshToken)
 	data["is_new_user"] = isNewUser
-	data["provider"] = "google"
+	data["provider"] = provider
 
 	res := gokit.Response(http.StatusOK, successMessage, logID, data)
 	logus.LogContextf(ctx, logus.LevelInfo, "%s; %s; Data: %+v", logPrefix, successMessage, gokit.JSONEncode(gokit.RedactSensitivePayload(data)))

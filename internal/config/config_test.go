@@ -54,6 +54,7 @@ var legacyEnvNames = []string{
 	"REFRESH_TOKEN_EXP_HOURS",
 	"GOOGLE_CLIENT_ID",
 	"GOOGLE_CLIENT_IDS",
+	"OIDC_PROVIDERS",
 	"AUTH_EMAIL_APP_NAME",
 	"PERMISSION_CACHE_TTL",
 	"PERMISSION_CACHE_TTL_SECONDS",
@@ -86,11 +87,27 @@ var legacyEnvNames = []string{
 	"CONFIG_PASSWORD_RESET_EMAIL",
 }
 
-// clearLegacyEnv blanks every variable FromEnv reads so a test does not
-// depend on the developer's shell. An empty value behaves like an unset one.
+// clearLegacyEnv clears FromEnv variables so tests do not depend on the
+// developer's shell. OIDC_PROVIDERS must be unset because its empty value is invalid.
 func clearLegacyEnv(t *testing.T) {
 	t.Helper()
 	for _, name := range legacyEnvNames {
+		if name == "OIDC_PROVIDERS" {
+			value, wasSet := os.LookupEnv(name)
+			if err := os.Unsetenv(name); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				if wasSet {
+					if err := os.Setenv(name, value); err != nil {
+						t.Errorf("restore %s: %v", name, err)
+					}
+				} else if err := os.Unsetenv(name); err != nil {
+					t.Errorf("restore %s: %v", name, err)
+				}
+			})
+			continue
+		}
 		t.Setenv(name, "")
 	}
 }

@@ -28,6 +28,8 @@ type Driver struct {
 	loginUsers map[string]string
 	// enabledConfigs holds the app-config keys that read as active and "true".
 	enabledConfigs map[string]string
+	// credentials stores credential rows created by assembled route tests.
+	credentials map[string]testCredential
 	// queries records every statement, for diagnostics.
 	queries []string
 }
@@ -36,10 +38,16 @@ type Driver struct {
 type User struct {
 	MFAEnabled   bool
 	ID           string
+	Name         string
 	Email        string
 	Role         string
 	PasswordHash string
 	Permissions  []string // "resource:action"
+}
+
+type testCredential struct {
+	id, userID, kind, identifier string
+	confirmedAt                  any
 }
 
 // NewDriver returns an empty Driver.
@@ -48,6 +56,7 @@ func NewDriver() *Driver {
 		users:          map[string]*User{},
 		loginUsers:     map[string]string{},
 		enabledConfigs: map[string]string{},
+		credentials:    map[string]testCredential{},
 	}
 }
 
@@ -126,12 +135,136 @@ func (d *Driver) answer(query string, args []driver.NamedValue) fakeResult {
 	defer d.mu.Unlock()
 	d.queries = append(d.queries, query)
 	q := strings.ToLower(query)
+	if strings.Contains(q, `insert into "users"`) {
+		return d.insertUser(query, args)
+	}
+	if strings.Contains(q, "insert into user_credentials") {
+		d.insertCredential(args)
+		return fakeResult{}
+	}
+	if strings.Contains(q, "from user_credentials") {
+		return d.replyStoredCredential(q, args)
+	}
 	for _, rule := range answerRules {
 		if rule.match(q) {
 			return rule.reply(d, args)
 		}
 	}
 	return fakeResult{}
+}
+
+func (d *Driver) insertUser(query string, args []driver.NamedValue) fakeResult {
+	columnsEnd := strings.Index(strings.ToLower(query), ") values")
+	if columnsEnd < 0 {
+		return fakeResult{}
+	}
+	columnsStart := strings.LastIndex(query[:columnsEnd], "(")
+	if columnsStart < 0 {
+		return fakeResult{}
+	}
+	columns := strings.Split(query[columnsStart+1:columnsEnd], ",")
+	values := make(map[string]any, len(columns))
+	for i, column := range columns {
+		if i < len(args) {
+			values[strings.Trim(strings.TrimSpace(column), `"`)] = args[i].Value
+		}
+	}
+	u := &User{
+		ID:           valueString(values["id"]),
+		Name:         valueString(values["name"]),
+		Email:        valueString(values["email"]),
+		Role:         valueString(values["role"]),
+		PasswordHash: valueString(values["password"]),
+	}
+	if previous := d.users[u.ID]; previous != nil {
+		u.MFAEnabled = previous.MFAEnabled
+	}
+	d.users[u.ID] = u
+	if u.Email != "" {
+		d.loginUsers[strings.ToLower(u.Email)] = u.ID
+	}
+	return fakeResult{cols: []string{"id"}, rows: [][]driver.Value{{u.ID}}}
+}
+
+func (d *Driver) insertCredential(args []driver.NamedValue) {
+	if len(args) < 8 {
+		return
+	}
+	credential := testCredential{
+		id:          valueString(args[0].Value),
+		userID:      valueString(args[1].Value),
+		kind:        valueString(args[2].Value),
+		identifier:  valueString(args[3].Value),
+		confirmedAt: args[6].Value,
+	}
+	d.credentials[credential.kind+"|"+credential.identifier] = credential
+}
+
+func valueString(value any) string {
+	switch v := value.(type) {
+	case string:
+		return v
+	case []byte:
+		return string(v)
+	default:
+		return ""
+	}
+}
+
+func (d *Driver) replyStoredCredential(query string, args []driver.NamedValue) fakeResult {
+	if strings.Contains(query, "where type =") && strings.Contains(query, "identifier =") {
+		return d.replyCredentialByIdentifier(args)
+	}
+	if strings.Contains(query, "where user_id =") && strings.Contains(query, "type =") {
+		return d.replyCredentialByUserAndType(args)
+	}
+	if strings.Contains(query, "where user_id =") {
+		return d.replyCredentialsByUser(args)
+	}
+	return fakeResult{}
+}
+
+func (d *Driver) replyCredentialByIdentifier(args []driver.NamedValue) fakeResult {
+	credential, ok := d.credentials[valueString(args[0].Value)+"|"+valueString(args[1].Value)]
+	if !ok {
+		return fakeResult{}
+	}
+	return credentialResult(credential)
+}
+
+func (d *Driver) replyCredentialByUserAndType(args []driver.NamedValue) fakeResult {
+	userID, kind := valueString(args[0].Value), valueString(args[1].Value)
+	for _, credential := range d.credentials {
+		if credential.userID == userID && credential.kind == kind {
+			return credentialResult(credential)
+		}
+	}
+	if user := d.users[userID]; user != nil && user.MFAEnabled && kind == "totp" {
+		return fakeResult{cols: credentialColumns(), rows: [][]driver.Value{{"credential", userID, "totp", "", []byte("{}"), "", time.Now(), nil}}}
+	}
+	return fakeResult{}
+}
+
+func (d *Driver) replyCredentialsByUser(args []driver.NamedValue) fakeResult {
+	var rows [][]driver.Value
+	for _, credential := range d.credentials {
+		if credential.userID == valueString(args[0].Value) {
+			rows = append(rows, credentialValues(credential))
+		}
+	}
+	return fakeResult{cols: credentialColumns(), rows: rows}
+}
+
+func credentialColumns() []string {
+	return []string{"id", "user_id", "type", "identifier", "config", "name", "confirmed_at", "last_used_at"}
+}
+
+func credentialValues(credential testCredential) []driver.Value {
+	return []driver.Value{credential.id, credential.userID, credential.kind, credential.identifier, []byte("{}"), "", credential.confirmedAt, nil}
+}
+
+func credentialResult(credential testCredential) fakeResult {
+	return fakeResult{cols: credentialColumns(), rows: [][]driver.Value{credentialValues(credential)}}
 }
 
 // argStr is the i-th bound argument when it is a string, else "".
@@ -198,7 +331,7 @@ func (d *Driver) replyLoginUser(args []driver.NamedValue) fakeResult {
 	u := d.users[id]
 	return fakeResult{
 		cols: []string{"id", "name", "email", "password", "role", "created_at"},
-		rows: [][]driver.Value{{u.ID, "Fake " + u.ID, u.Email, u.PasswordHash, u.Role, time.Now()}},
+		rows: [][]driver.Value{{u.ID, userName(u), u.Email, u.PasswordHash, u.Role, time.Now()}},
 	}
 }
 
@@ -209,8 +342,15 @@ func (d *Driver) replyUserByID(args []driver.NamedValue) fakeResult {
 	}
 	return fakeResult{
 		cols: []string{"id", "name", "email", "password", "role", "created_at"},
-		rows: [][]driver.Value{{u.ID, "Fake " + u.ID, u.Email, u.PasswordHash, u.Role, time.Now()}},
+		rows: [][]driver.Value{{u.ID, userName(u), u.Email, u.PasswordHash, u.Role, time.Now()}},
 	}
+}
+
+func userName(user *User) string {
+	if user.Name != "" {
+		return user.Name
+	}
+	return "Fake " + user.ID
 }
 
 type fakeConnector struct{ d *Driver }

@@ -39,8 +39,18 @@ type LoginMetadata struct {
 	RequireVerifiedEmail func() (bool, error)
 }
 
-type GoogleLogin struct {
+type OIDCLogin struct {
 	IDToken string `json:"id_token" binding:"required"`
+	Nonce   string `json:"nonce" binding:"required"`
+}
+
+type MFASetupRequest struct {
+	Password string `json:"password"`
+}
+
+type MFAConfirmRequest struct {
+	Password string `json:"password"`
+	Code     string `json:"code"`
 }
 
 type Update struct {

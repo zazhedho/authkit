@@ -76,22 +76,33 @@ type mfaPasswordService struct {
 }
 
 func (s *mfaPasswordService) VerifyPassword(ctx context.Context, id, password string) error {
-	*s.trace = append(*s.trace, "password")
+	if s.trace != nil {
+		*s.trace = append(*s.trace, "password")
+	}
 	return s.passwordErr
+}
+func (s *mfaPasswordService) GetUserByID(ctx context.Context, id string) (domainuser.Users, error) {
+	if s.trace != nil {
+		*s.trace = append(*s.trace, "user")
+	}
+	return s.userServiceTestDouble.GetUserByID(ctx, id)
 }
 
 type mfaAttemptLimiter struct {
 	failures int
 	blocked  bool
 	checked  int
+	keys     []string
 }
 
-func (l *mfaAttemptLimiter) IsBlocked(context.Context, string) (bool, time.Duration, error) {
+func (l *mfaAttemptLimiter) IsBlocked(_ context.Context, key string) (bool, time.Duration, error) {
 	l.checked++
+	l.keys = append(l.keys, key)
 	return l.blocked, time.Minute, nil
 }
-func (l *mfaAttemptLimiter) RegisterFailure(context.Context, string) (bool, time.Duration, error) {
+func (l *mfaAttemptLimiter) RegisterFailure(_ context.Context, key string) (bool, time.Duration, error) {
 	l.failures++
+	l.keys = append(l.keys, key)
 	return false, 0, nil
 }
 func (*mfaAttemptLimiter) Reset(context.Context, string) error { return nil }
@@ -142,7 +153,7 @@ func runMFASetupCase(t *testing.T, tc mfaSetupCase) {
 	t.Helper()
 	h, m, audit, events := mfaManagementHandler()
 	m.setupErr = tc.setupErr
-	ctx, rec := newUserHandlerTestContext(t, http.MethodPost, "/mfa/totp/setup", "", mfaScope())
+	ctx, rec := newUserHandlerTestContext(t, http.MethodPost, "/mfa/totp/setup", `{"password":"Passw0rd!x"}`, mfaScope())
 	h.SetupMFA(ctx)
 	if rec.Code != tc.status {
 		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
@@ -198,7 +209,7 @@ func runMFAConfirmCase(t *testing.T, tc mfaConfirmCase) {
 	h, m, audit, events := mfaManagementHandler()
 	m.confirmErr = tc.confirmErr
 	m.confirm = []string{"BACKUP-ONE", "BACKUP-TWO"}
-	ctx, rec := newUserHandlerTestContext(t, http.MethodPost, "/mfa/totp/confirm", `{"code":"123456"}`, mfaScope())
+	ctx, rec := newUserHandlerTestContext(t, http.MethodPost, "/mfa/totp/confirm", `{"password":"Passw0rd!x","code":"123456"}`, mfaScope())
 	h.ConfirmMFA(ctx)
 	assertMFAConfirmResponse(t, tc, rec)
 	if tc.name == "success" {
@@ -244,13 +255,111 @@ func TestMFAConfirmReturnsBackupCodesWhenSessionRevocationFails(t *testing.T) {
 	m.confirm = []string{"BACKUP-ONE", "BACKUP-TWO"}
 	revoker := &mfaRevocationService{Service: h.Service, err: errors.New("revocation unavailable")}
 	h.Service = revoker
-	ctx, rec := newUserHandlerTestContext(t, http.MethodPost, "/mfa/totp/confirm", `{"code":"123456"}`, mfaScope())
+	ctx, rec := newUserHandlerTestContext(t, http.MethodPost, "/mfa/totp/confirm", `{"password":"Passw0rd!x","code":"123456"}`, mfaScope())
 
 	h.ConfirmMFA(ctx)
 
 	codes, ok := mfaResponseData(t, rec)["backup_codes"].([]any)
 	if rec.Code != http.StatusOK || !ok || len(codes) != 2 || revoker.calls != 1 || strings.Contains(rec.Body.String(), "revocation unavailable") {
 		t.Fatalf("status=%d codes=%v revocations=%d", rec.Code, codes, revoker.calls)
+	}
+}
+
+type mfaEnrollmentPasswordCase struct {
+	name        string
+	operation   string
+	provider    string
+	password    string
+	passwordErr error
+	status      int
+	calls       []string
+	failures    int
+}
+
+func TestMFAEnrollmentPasswordPolicy(t *testing.T) {
+	for _, tc := range []mfaEnrollmentPasswordCase{
+		{name: "setup rejects wrong local password", operation: "setup", provider: "local", password: "wrong", passwordErr: domainuser.ErrPasswordIncorrect, status: http.StatusUnauthorized, calls: []string{"user", "password"}, failures: 1},
+		{name: "confirm rejects wrong local password", operation: "confirm", provider: "", password: "wrong", passwordErr: domainuser.ErrPasswordIncorrect, status: http.StatusUnauthorized, calls: []string{"user", "password"}, failures: 1},
+		{name: "setup rejects missing local password", operation: "setup", provider: "local", status: http.StatusBadRequest, calls: []string{"user"}},
+		{name: "confirm rejects missing local password", operation: "confirm", provider: "local", status: http.StatusBadRequest, calls: []string{"user"}},
+		{name: "setup exempts external provider", operation: "setup", provider: "google", status: http.StatusOK, calls: []string{"user", "setup:user-1:jane@example.com"}},
+		{name: "confirm exempts external provider", operation: "confirm", provider: "work-id", status: http.StatusOK, calls: []string{"user", "confirm"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runMFAEnrollmentPasswordCase(t, tc)
+		})
+	}
+}
+
+func runMFAEnrollmentPasswordCase(t *testing.T, tc mfaEnrollmentPasswordCase) {
+	t.Helper()
+	h, m, _, _ := mfaManagementHandler()
+	var calls []string
+	m.trace = &calls
+	base := h.Service.(*userServiceTestDouble)
+	base.user.LoginProvider = tc.provider
+	h.Service = &mfaPasswordService{userServiceTestDouble: base, trace: &calls, passwordErr: tc.passwordErr}
+	limiter := &mfaAttemptLimiter{}
+	h.LoginLimiter = limiter
+	ctx, rec := newUserHandlerTestContext(t, http.MethodPost, "/mfa/totp/"+tc.operation, mfaEnrollmentPasswordBody(tc), mfaScope())
+	if tc.operation == "setup" {
+		h.SetupMFA(ctx)
+	} else {
+		h.ConfirmMFA(ctx)
+	}
+	assertMFAEnrollmentPasswordResult(t, tc, rec, calls, limiter, m.setupSecret)
+}
+
+func mfaEnrollmentPasswordBody(tc mfaEnrollmentPasswordCase) string {
+	if tc.operation == "confirm" {
+		return `{"password":"` + tc.password + `","code":"123456"}`
+	}
+	if tc.password == "" {
+		return `{}`
+	}
+	return `{"password":"` + tc.password + `"}`
+}
+
+func assertMFAEnrollmentPasswordResult(t *testing.T, tc mfaEnrollmentPasswordCase, rec *httptest.ResponseRecorder, calls []string, limiter *mfaAttemptLimiter, secret string) {
+	t.Helper()
+	if rec.Code != tc.status || !reflect.DeepEqual(calls, tc.calls) {
+		t.Fatalf("status=%d calls=%v body=%s", rec.Code, calls, rec.Body.String())
+	}
+	if tc.status != http.StatusOK && (strings.Contains(rec.Body.String(), secret) || strings.Contains(rec.Body.String(), "BACKUP-ONE")) {
+		t.Fatal("failed password check exposed MFA material")
+	}
+	if limiter.failures != tc.failures {
+		t.Fatalf("password failures=%d want=%d", limiter.failures, tc.failures)
+	}
+	for _, key := range limiter.keys {
+		if key != "disable_mfa:user-1" {
+			t.Fatalf("limiter key=%q, want shared MFA password key", key)
+		}
+	}
+}
+
+func TestMFAEnrollmentPasswordSharesDisableLockout(t *testing.T) {
+	h, m, _, _ := mfaManagementHandler()
+	var calls []string
+	m.trace = &calls
+	base := h.Service.(*userServiceTestDouble)
+	base.user.LoginProvider = "local"
+	h.Service = &mfaPasswordService{userServiceTestDouble: base, trace: &calls, passwordErr: domainuser.ErrPasswordIncorrect}
+	limiter := &mfaAttemptLimiter{}
+	h.LoginLimiter = limiter
+	ctx, rec := newUserHandlerTestContext(t, http.MethodPost, "/mfa/totp/setup", `{"password":"wrong"}`, mfaScope())
+	h.SetupMFA(ctx)
+	if rec.Code != http.StatusUnauthorized || limiter.failures != 1 {
+		t.Fatalf("first attempt status=%d failures=%d", rec.Code, limiter.failures)
+	}
+	limiter.blocked = true
+	ctx, rec = newUserHandlerTestContext(t, http.MethodPost, "/mfa/totp/confirm", `{"password":"Passw0rd!x","code":"123456"}`, mfaScope())
+	h.ConfirmMFA(ctx)
+	if rec.Code != http.StatusTooManyRequests || len(limiter.keys) != 3 || limiter.keys[0] != "disable_mfa:user-1" || limiter.keys[1] != limiter.keys[0] || limiter.keys[2] != limiter.keys[0] {
+		t.Fatalf("status=%d limiter keys=%v body=%s", rec.Code, limiter.keys, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), "backup_codes") || strings.Contains(rec.Body.String(), m.setupSecret) {
+		t.Fatal("locked enrollment returned MFA material")
 	}
 }
 
@@ -316,7 +425,7 @@ type mfaDisableCase struct {
 func TestMFADisableChecksPasswordThenCodeBeforeDisabling(t *testing.T) {
 	for _, tc := range []mfaDisableCase{
 		{name: "blocked password", blocked: true, status: http.StatusTooManyRequests},
-		{name: "wrong password", passwordErr: domainuser.ErrPasswordIncorrect, status: http.StatusBadRequest, wantCalls: []string{"password"}},
+		{name: "wrong password", passwordErr: domainuser.ErrPasswordIncorrect, status: http.StatusUnauthorized, wantCalls: []string{"password"}},
 		{name: "wrong code", verifyErr: domainmfa.ErrInvalidCode, status: http.StatusUnauthorized, wantCalls: []string{"password", "verify"}},
 		{name: "locked code", verifyErr: &domainmfa.LockedError{RetryAfter: time.Now().Add(time.Minute)}, status: http.StatusTooManyRequests, wantCalls: []string{"password", "verify"}},
 		{name: "wrong backup code", verifyErr: domainmfa.ErrInvalidCode, backup: true, status: http.StatusUnauthorized, wantCalls: []string{"password", "backup"}},

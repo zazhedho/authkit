@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 
 	domainmfa "github.com/zazhedho/authkit/internal/domain/mfa"
+	domainuser "github.com/zazhedho/authkit/internal/domain/user"
 	"github.com/zazhedho/authkit/internal/handlers/http/middleware"
 	httpuser "github.com/zazhedho/authkit/internal/handlers/http/user"
 	"github.com/zazhedho/authkit/internal/testutil"
@@ -46,9 +47,16 @@ func (routeMFADouble) RegenerateBackupCodes(context.Context, string) ([]string, 
 func (routeMFADouble) Disable(context.Context, string) error { return nil }
 func (routeMFADouble) Reset(context.Context, string) error   { return nil }
 
-type routeUserService struct{ httpuser.Service }
+type routeUserService struct {
+	httpuser.Service
+	user domainuser.Users
+}
 
 func (routeUserService) RevokeUserTokens(context.Context, string) error { return nil }
+func (s routeUserService) GetUserByID(context.Context, string) (domainuser.Users, error) {
+	return s.user, nil
+}
+func (routeUserService) VerifyPassword(context.Context, string, string) error { return nil }
 
 func TestAdminMutationRoutesRequireStepUpWhenEnrolled(t *testing.T) {
 	core, driver := newCore(t, nil)
@@ -126,7 +134,7 @@ func TestMFAEnrollmentRequiresFreshPrimaryAuthentication(t *testing.T) {
 	userID := uuid.NewString()
 	driver.AddUser(testutil.User{ID: userID, Email: "mfa@example.test", Role: "viewer"})
 	core.Deps.User.MFA = routeMFADouble{}
-	core.Deps.User.Service = routeUserService{core.Deps.User.Service}
+	core.Deps.User.Service = routeUserService{Service: core.Deps.User.Service, user: domainuser.Users{ID: userID, Email: "mfa@example.test", LoginProvider: "google"}}
 	engine := mountedEngine(t, core)
 	makeToken := func(authTime time.Time) string {
 		t.Helper()
@@ -142,7 +150,9 @@ func TestMFAEnrollmentRequiresFreshPrimaryAuthentication(t *testing.T) {
 	call := func(method, path, access string) *httptest.ResponseRecorder {
 		t.Helper()
 		body := ""
-		if method == http.MethodPost && strings.HasSuffix(path, "/confirm") {
+		if strings.HasSuffix(path, "/setup") {
+			body = `{}`
+		} else if method == http.MethodPost && strings.HasSuffix(path, "/confirm") {
 			body = `{"code":"123456"}`
 		}
 		req := httptest.NewRequest(method, path, strings.NewReader(body))

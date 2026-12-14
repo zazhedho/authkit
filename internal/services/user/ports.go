@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	domaincredential "github.com/zazhedho/authkit/internal/domain/credential"
 	dtoshared "github.com/zazhedho/authkit/internal/dto/shared"
 
 	domainauth "github.com/zazhedho/authkit/internal/domain/auth"
@@ -11,6 +12,25 @@ import (
 	domainrole "github.com/zazhedho/authkit/internal/domain/role"
 	domainuser "github.com/zazhedho/authkit/internal/domain/user"
 )
+
+type OIDCIdentity struct {
+	Issuer        string
+	Subject       string
+	Email         string
+	EmailVerified bool
+	Name          string
+	Picture       string
+	IssuedAt      time.Time
+	AuthTime      time.Time
+	Audience      string
+}
+
+type OIDCCredentialRepository interface {
+	Create(context.Context, *domaincredential.Credential) error
+	Delete(context.Context, string) error
+	GetByIdentifier(context.Context, string, string) (domaincredential.Credential, error)
+	ListByUser(context.Context, string) ([]domaincredential.Credential, error)
+}
 
 type Repository interface {
 	Store(ctx context.Context, data domainuser.Users) error
@@ -23,13 +43,14 @@ type Repository interface {
 	Delete(ctx context.Context, id string) error
 	GetByEmail(ctx context.Context, email string) (domainuser.Users, error)
 	GetByPhone(ctx context.Context, phone string) (domainuser.Users, error)
-	GetByGoogleSubject(ctx context.Context, subject string) (domainuser.Users, error)
 	// UpdateFields writes only the named columns.
 	UpdateFields(ctx context.Context, id string, fields map[string]any) error
 	// UpdateFieldsRevoking writes the columns and sets tokens_valid_after to the
 	// database clock in the same statement; it returns that instant. Demoting
 	// the last superadmin is ErrLastSuperAdmin.
 	UpdateFieldsRevoking(ctx context.Context, id string, fields map[string]any) (time.Time, error)
+	UpdateFieldsIfEmailMatches(ctx context.Context, id, email string, fields map[string]any) error
+	UpdateFieldsRevokingIfEmailMatches(ctx context.Context, id, email string, fields map[string]any) (time.Time, error)
 }
 
 // TokenRevocations stores revoked access tokens and answers whether one was

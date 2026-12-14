@@ -16,6 +16,7 @@ import (
 	domainauth "github.com/zazhedho/authkit/internal/domain/auth"
 	domainmfa "github.com/zazhedho/authkit/internal/domain/mfa"
 	domainuser "github.com/zazhedho/authkit/internal/domain/user"
+	dtouser "github.com/zazhedho/authkit/internal/dto/user"
 	httpshared "github.com/zazhedho/authkit/internal/handlers/http/shared"
 )
 
@@ -50,9 +51,17 @@ func (h *Handler) SetupMFA(ctx *gin.Context) {
 	if !ok {
 		return
 	}
+	var req dtouser.MFASetupRequest
+	if ctx.ShouldBindJSON(&req) != nil {
+		ctx.JSON(http.StatusBadRequest, gokit.ErrorResponse(http.StatusBadRequest, gokit.MsgInvalidRequest, logID, invalidMFARequest))
+		return
+	}
 	user, err := h.Service.GetUserByID(ctx.Request.Context(), userID)
 	if err != nil {
 		ctx.JSON(http.StatusInternalServerError, gokit.InternalServerError(logID))
+		return
+	}
+	if !h.verifyMFAEnrollmentPassword(ctx, logID, userID, user, req.Password) {
 		return
 	}
 	secret, uri, err := h.MFA.Setup(ctx.Request.Context(), userID, user.Email)
@@ -64,6 +73,9 @@ func (h *Handler) SetupMFA(ctx *gin.Context) {
 		ctx.JSON(http.StatusInternalServerError, gokit.InternalServerError(logID))
 		return
 	}
+	if localPasswordAccount(user) {
+		h.resetLoginLimiter(ctx, "[UserHandler][SetupMFA]", h.LoginLimiter, mfaPasswordLimiterKey(userID))
+	}
 	ctx.JSON(http.StatusOK, gokit.Response(http.StatusOK, "success", logID, map[string]string{"secret": secret, "otpauth_uri": uri}))
 }
 
@@ -73,11 +85,17 @@ func (h *Handler) ConfirmMFA(ctx *gin.Context) {
 	if !ok {
 		return
 	}
-	var req struct {
-		Code string `json:"code"`
-	}
+	var req dtouser.MFAConfirmRequest
 	if ctx.ShouldBindJSON(&req) != nil || req.Code == "" {
 		ctx.JSON(http.StatusBadRequest, gokit.ErrorResponse(http.StatusBadRequest, gokit.MsgInvalidRequest, logID, invalidMFARequest))
+		return
+	}
+	user, err := h.Service.GetUserByID(ctx.Request.Context(), userID)
+	if err != nil {
+		ctx.JSON(http.StatusInternalServerError, gokit.InternalServerError(logID))
+		return
+	}
+	if !h.verifyMFAEnrollmentPassword(ctx, logID, userID, user, req.Password) {
 		return
 	}
 	codes, err := h.MFA.Confirm(ctx.Request.Context(), userID, req.Code)
@@ -95,6 +113,9 @@ func (h *Handler) ConfirmMFA(ctx *gin.Context) {
 		}
 		ctx.JSON(http.StatusInternalServerError, gokit.InternalServerError(logID))
 		return
+	}
+	if localPasswordAccount(user) {
+		h.resetLoginLimiter(ctx, "[UserHandler][ConfirmMFA]", h.LoginLimiter, mfaPasswordLimiterKey(userID))
 	}
 	if err := h.Service.RevokeUserTokens(ctx.Request.Context(), userID); err != nil {
 		logus.LogContextf(ctx, logus.LevelError, "[UserHandler][ConfirmMFA] token and session revocation failed")
@@ -120,19 +141,7 @@ func (h *Handler) DisableMFA(ctx *gin.Context) {
 		ctx.JSON(http.StatusBadRequest, gokit.ErrorResponse(http.StatusBadRequest, gokit.MsgInvalidRequest, logID, invalidMFARequest))
 		return
 	}
-	key := "disable_mfa:" + userID
-	if h.limitMFAPassword(ctx, logID, key, false) {
-		return
-	}
-	if err := h.Service.VerifyPassword(ctx.Request.Context(), userID, req.Password); err != nil {
-		if errors.Is(err, domainuser.ErrPasswordIncorrect) {
-			if h.limitMFAPassword(ctx, logID, key, true) {
-				return
-			}
-			ctx.JSON(http.StatusBadRequest, gokit.ErrorResponse(http.StatusBadRequest, gokit.MsgSomethingWrong, logID, "invalid credentials"))
-			return
-		}
-		ctx.JSON(http.StatusInternalServerError, gokit.InternalServerError(logID))
+	if !h.verifyMFAPassword(ctx, logID, userID, req.Password) {
 		return
 	}
 	if req.Code != "" {
@@ -149,11 +158,44 @@ func (h *Handler) DisableMFA(ctx *gin.Context) {
 		ctx.JSON(http.StatusInternalServerError, gokit.InternalServerError(logID))
 		return
 	}
-	h.resetLoginLimiter(ctx, "[UserHandler][DisableMFA]", h.LoginLimiter, key)
+	h.resetLoginLimiter(ctx, "[UserHandler][DisableMFA]", h.LoginLimiter, mfaPasswordLimiterKey(userID))
 	scope := domainauth.FromContext(ctx.Request.Context())
 	h.WriteAudit(ctx, domainaudit.AuditEvent{ActorUserID: userID, ActorRole: scope.Role, Action: domainaudit.ActionUpdate, Resource: "mfa", ResourceID: userID, Status: domainaudit.StatusSuccess, Message: "MFA disabled"})
 	h.emit(ctx.Request.Context(), domainuser.MFADisabled, userID)
 	ctx.JSON(http.StatusOK, gokit.Response(http.StatusOK, "success", logID, map[string]bool{"disabled": true}))
+}
+
+func (h *Handler) verifyMFAEnrollmentPassword(ctx *gin.Context, logID uuid.UUID, userID string, user domainuser.Users, password string) bool {
+	return !localPasswordAccount(user) || h.verifyMFAPassword(ctx, logID, userID, password)
+}
+
+func localPasswordAccount(user domainuser.Users) bool {
+	return user.LoginProvider == "" || user.LoginProvider == "local"
+}
+
+func mfaPasswordLimiterKey(userID string) string { return "disable_mfa:" + userID }
+
+func (h *Handler) verifyMFAPassword(ctx *gin.Context, logID uuid.UUID, userID, password string) bool {
+	if password == "" {
+		ctx.JSON(http.StatusBadRequest, gokit.ErrorResponse(http.StatusBadRequest, gokit.MsgInvalidRequest, logID, invalidMFARequest))
+		return false
+	}
+	key := mfaPasswordLimiterKey(userID)
+	if h.limitMFAPassword(ctx, logID, key, false) {
+		return false
+	}
+	if err := h.Service.VerifyPassword(ctx.Request.Context(), userID, password); err != nil {
+		if errors.Is(err, domainuser.ErrPasswordIncorrect) {
+			if h.limitMFAPassword(ctx, logID, key, true) {
+				return false
+			}
+			ctx.JSON(http.StatusUnauthorized, gokit.Unauthorized(logID, "invalid credentials"))
+			return false
+		}
+		ctx.JSON(http.StatusInternalServerError, gokit.InternalServerError(logID))
+		return false
+	}
+	return true
 }
 
 func (h *Handler) RegenerateMFABackupCodes(ctx *gin.Context) {

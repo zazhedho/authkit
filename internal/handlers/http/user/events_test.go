@@ -88,7 +88,7 @@ func TestGoogleLoginFailureEmitsEvent(t *testing.T) {
 	h.Service = &userServiceTestDouble{googleErr: errors.New("failed")}
 	recorded := &recordedEvents{}
 	h.Events = recorded
-	ctx, _ := newUserHandlerTestContext(t, http.MethodPost, "/google/login", `{"id_token":"dummy"}`, nil)
+	ctx, _ := newUserHandlerTestContext(t, http.MethodPost, "/google/login", `{"id_token":"dummy","nonce":"n-1"}`, nil)
 	h.GoogleLogin(ctx)
 	if len(recorded.kinds) != 1 || recorded.kinds[0] != domainuser.LoginFailed || recorded.users[0] != "" {
 		t.Fatalf("events %+v", recorded)

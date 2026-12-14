@@ -138,7 +138,7 @@ func TestMFASetupConfirmLoginAndAAL2Disable(t *testing.T) {
 		return rec
 	}
 	initialAccess, initialRefresh := loginMFAWorkflow(t, request, email, password)
-	secret := setupAndConfirmMFAWorkflow(t, request, initialAccess, serviceNow)
+	secret := setupAndConfirmMFAWorkflow(t, request, initialAccess, password, serviceNow)
 	assertMFANotices(t, core, mailer, "mfa_enabled")
 	assertMFAWorkflowTokensRevoked(t, request, initialAccess, initialRefresh, mailer)
 	challenge := requestMFAWorkflowChallenge(t, request, email, password)
@@ -168,9 +168,13 @@ func loginMFAWorkflow(t *testing.T, request mfaWorkflowRequest, email, password 
 	return response.Data.AccessToken, response.Data.RefreshToken
 }
 
-func setupAndConfirmMFAWorkflow(t *testing.T, request mfaWorkflowRequest, access string, serviceNow time.Time) []byte {
+func setupAndConfirmMFAWorkflow(t *testing.T, request mfaWorkflowRequest, access, password string, serviceNow time.Time) []byte {
 	t.Helper()
-	setup := request(http.MethodPost, "/api/user/mfa/totp/setup", "", access)
+	wrongSetup := request(http.MethodPost, "/api/user/mfa/totp/setup", `{"password":"wrong"}`, access)
+	if wrongSetup.Code != http.StatusUnauthorized || strings.Contains(wrongSetup.Body.String(), "secret") {
+		t.Fatalf("wrong-password setup status=%d body=%s", wrongSetup.Code, wrongSetup.Body.String())
+	}
+	setup := request(http.MethodPost, "/api/user/mfa/totp/setup", `{"password":"`+password+`"}`, access)
 	if setup.Code != http.StatusOK {
 		t.Fatalf("setup status=%d body=%s", setup.Code, setup.Body.String())
 	}
@@ -187,7 +191,11 @@ func setupAndConfirmMFAWorkflow(t *testing.T, request mfaWorkflowRequest, access
 	if err != nil {
 		t.Fatalf("decode setup secret: %v", err)
 	}
-	confirm := request(http.MethodPost, "/api/user/mfa/totp/confirm", `{"code":"`+inframfa.Code(secret, inframfa.Step(serviceNow))+`"}`, access)
+	wrongConfirm := request(http.MethodPost, "/api/user/mfa/totp/confirm", `{"password":"wrong","code":"`+inframfa.Code(secret, inframfa.Step(serviceNow))+`"}`, access)
+	if wrongConfirm.Code != http.StatusUnauthorized || strings.Contains(wrongConfirm.Body.String(), "backup_codes") {
+		t.Fatalf("wrong-password confirm status=%d body=%s", wrongConfirm.Code, wrongConfirm.Body.String())
+	}
+	confirm := request(http.MethodPost, "/api/user/mfa/totp/confirm", `{"password":"`+password+`","code":"`+inframfa.Code(secret, inframfa.Step(serviceNow))+`"}`, access)
 	if confirm.Code != http.StatusOK {
 		t.Fatalf("confirm status=%d body=%s", confirm.Code, confirm.Body.String())
 	}

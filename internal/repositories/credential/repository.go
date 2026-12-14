@@ -32,7 +32,7 @@ func (r *Repository) Create(ctx context.Context, item *domaincredential.Credenti
 	if err := r.db.WithContext(ctx).Exec(`INSERT INTO user_credentials (id, user_id, type, identifier, config, name, confirmed_at, last_used_at) VALUES (?, ?, ?, ?, CAST(? AS jsonb), ?, ?, ?)`, item.ID, item.UserID, item.Type, item.Identifier, config, item.Name, item.ConfirmedAt, item.LastUsedAt).Error; err != nil {
 		var pgErr *pgconn.PgError
 		if errors.Is(err, gorm.ErrDuplicatedKey) || (errors.As(err, &pgErr) && pgErr.Code == "23505") {
-			return gorm.ErrDuplicatedKey
+			return errors.Join(gorm.ErrDuplicatedKey, domaincredential.ErrDuplicate)
 		}
 		return errCredentialOperation
 	}
@@ -51,14 +51,14 @@ func (r *Repository) ListByUser(ctx context.Context, userID string) ([]domaincre
 func (r *Repository) GetByIdentifier(ctx context.Context, kind, identifier string) (domaincredential.Credential, error) {
 	var item domaincredential.Credential
 	if identifier == "" {
-		return item, gorm.ErrRecordNotFound
+		return item, domaincredential.ErrNotFound
 	}
 	result := r.db.WithContext(ctx).Raw(`SELECT * FROM user_credentials WHERE type = ? AND identifier = ?`, kind, identifier).Scan(&item)
 	if result.Error != nil {
 		return item, errCredentialOperation
 	}
 	if result.RowsAffected == 0 {
-		return item, gorm.ErrRecordNotFound
+		return item, domaincredential.ErrNotFound
 	}
 	return item, nil
 }

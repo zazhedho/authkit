@@ -8,7 +8,6 @@ import (
 
 	"github.com/zazhedho/authkit/internal/config"
 	domainuser "github.com/zazhedho/authkit/internal/domain/user"
-	serviceuser "github.com/zazhedho/authkit/internal/services/user"
 	"github.com/zazhedho/authkit/internal/testutil"
 )
 
@@ -55,7 +54,7 @@ func testWiredEmailChange(t *testing.T, method string, enabled bool) {
 	users := &memUsers{byID: map[string]domainuser.Users{"u1": {
 		ID: "u1", Email: "old@example.test", Role: "viewer", Password: testutil.MustHash(t, "Passw0rd!x"), EmailVerifiedAt: new(time.Now()),
 	}}, clock: time.Now}
-	kit.Users.(*serviceuser.Service).UserRepo = users
+	kit.Users.(*oidcLoginAdapter).UserRepo = users
 	rec, _ := doJSON(mountedEngine(t, kit), http.MethodPut, "/api/user", tokenFor(t, kit, "u1", "viewer"), `{"email":"new@example.test","current_password":"Passw0rd!x"}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("update: %d %s", rec.Code, rec.Body.String())

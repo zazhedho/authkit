@@ -285,7 +285,7 @@ func TestUserResponsesHideLoginBookkeepingFromNonSuperadmins(t *testing.T) {
 
 func TestGoogleLoginFailsWhenTheSessionCannotBeStored(t *testing.T) {
 	handler := New(&userServiceTestDouble{user: domainuser.Users{ID: "u1", Email: "jane@example.com", Role: "viewer"}}, &sessionServiceUserHandlerTestDouble{createErr: errors.New("redis down")}, nil, nil, testHandlerOptions())
-	ctx, rec := newUserHandlerTestContext(t, http.MethodPost, "/google/login", `{"id_token":"abc"}`, nil)
+	ctx, rec := newUserHandlerTestContext(t, http.MethodPost, "/google/login", `{"id_token":"abc","nonce":"n-1"}`, nil)
 	handler.GoogleLogin(ctx)
 	assertUserHandlerStatus(t, rec, http.StatusInternalServerError)
 	if strings.Contains(rec.Body.String(), "access_token") {

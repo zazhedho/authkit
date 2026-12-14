@@ -48,8 +48,6 @@ type userRepoMock struct {
 	getAllErr     error
 
 	excludedRole string
-	subjectUser  domainuser.Users
-	subjectErr   error
 	superAdmins  int64
 	fields       map[string]any
 	fieldsID     string
@@ -159,11 +157,25 @@ func (m *userRepoMock) UpdateFieldsRevoking(ctx context.Context, id string, fiel
 	m.cutoff = time.Now()
 	return m.cutoff, nil
 }
-func (m *userRepoMock) GetByGoogleSubject(ctx context.Context, subject string) (domainuser.Users, error) {
-	if m.subjectErr != nil {
-		return domainuser.Users{}, m.subjectErr
+func (m *userRepoMock) UpdateFieldsIfEmailMatches(ctx context.Context, id, email string, fields map[string]any) error {
+	current, ok := m.lookup(id)
+	if m.emailUser.ID == id {
+		current, ok = m.emailUser, true
 	}
-	return m.subjectUser, nil
+	if !ok || current.Email != email {
+		return domainuser.ErrNotFound
+	}
+	return m.UpdateFields(ctx, id, fields)
+}
+func (m *userRepoMock) UpdateFieldsRevokingIfEmailMatches(ctx context.Context, id, email string, fields map[string]any) (time.Time, error) {
+	current, ok := m.lookup(id)
+	if m.emailUser.ID == id {
+		current, ok = m.emailUser, true
+	}
+	if !ok || current.Email != email {
+		return time.Time{}, domainuser.ErrNotFound
+	}
+	return m.UpdateFieldsRevoking(ctx, id, fields)
 }
 func (m *userRepoMock) GetByEmail(ctx context.Context, email string) (domainuser.Users, error) {
 	if m.emailErr != nil {
@@ -620,35 +632,20 @@ func TestStopImpersonationReturnsOriginalUserToken(t *testing.T) {
 	}
 }
 
-func TestLoginWithGoogleReturnsExistingUser(t *testing.T) {
-	originalVerifier := googleIDTokenVerifier
-	googleIDTokenVerifier = func(_ context.Context, idToken string, _ []string) (googleTokenInfo, error) {
-		return googleTokenInfo{
-			Email:         "Jane.Doe@Example.COM",
-			EmailVerified: "true",
-			Subject:       "google-sub-1",
-			Name:          "Jane Doe",
-			Audience:      "client-id",
-		}, nil
-	}
-	defer func() { googleIDTokenVerifier = originalVerifier }()
-
+func TestLoginWithOIDCReturnsLinkedUser(t *testing.T) {
+	identity := oidcIdentity(oidcTestIssuer, "google-sub-1", "Jane.Doe@Example.COM", true)
+	credentials := &oidcCredentialsMock{}
+	credentials.seed(oidcCredential("user-1", identity.Issuer, identity.Subject))
 	service := &Service{PasswordPolicy: legacyTestPolicy(),
-		Tokens: testUserTokens(t),
-		UserRepo: &userRepoMock{
-			emailUser: domainuser.Users{
-				ID:    "user-1",
-				Name:  "Jane Doe",
-				Email: "jane.doe@example.com",
-				Role:  domainuser.RoleViewer,
-			},
-		},
+		Tokens:         testUserTokens(t),
+		UserRepo:       &userRepoMock{user: domainuser.Users{ID: "user-1", Name: "Jane Doe", Email: "jane.doe@example.com", Role: domainuser.RoleViewer}},
+		Credentials:    credentials,
 		BlacklistRepo:  &authRepoMock{},
 		RoleRepo:       &roleRepoUserMock{},
 		PermissionRepo: &permissionRepoUserMock{},
 	}
 
-	user, isNewUser, err := service.LoginWithGoogle(context.Background(), dtouser.GoogleLogin{IDToken: "token"}, dtouser.LoginMetadata{IP: "127.0.0.1", UserAgent: "test-agent"}, true)
+	user, isNewUser, err := service.LoginWithOIDC(context.Background(), "google", identity, dtouser.LoginMetadata{IP: "127.0.0.1", UserAgent: "test-agent"}, true)
 	if err != nil {
 		t.Fatalf("expected success, got %v", err)
 	}
@@ -660,23 +657,14 @@ func TestLoginWithGoogleReturnsExistingUser(t *testing.T) {
 	}
 }
 
-func TestLoginWithGoogleCreatesNewViewerUser(t *testing.T) {
-	originalVerifier := googleIDTokenVerifier
-	googleIDTokenVerifier = func(_ context.Context, idToken string, _ []string) (googleTokenInfo, error) {
-		return googleTokenInfo{
-			Email:         "New.User@Example.COM",
-			EmailVerified: "true",
-			Subject:       "google-sub-2",
-			Name:          "new user",
-			Audience:      "client-id",
-		}, nil
-	}
-	defer func() { googleIDTokenVerifier = originalVerifier }()
-
+func TestLoginWithOIDCCreatesNewViewerUser(t *testing.T) {
+	identity := oidcIdentity(oidcTestIssuer, "google-sub-2", "New.User@Example.COM", true)
 	userRepo := &userRepoMock{emailErr: domainuser.ErrNotFound}
+	credentials := &oidcCredentialsMock{}
 	service := &Service{PasswordPolicy: legacyTestPolicy(),
 		Tokens:        testUserTokens(t),
 		UserRepo:      userRepo,
+		Credentials:   credentials,
 		BlacklistRepo: &authRepoMock{},
 		RoleRepo: &roleRepoUserMock{roles: map[string]domainrole.Role{
 			domainuser.RoleViewer: {ID: "role-viewer", Name: domainuser.RoleViewer},
@@ -684,7 +672,7 @@ func TestLoginWithGoogleCreatesNewViewerUser(t *testing.T) {
 		PermissionRepo: &permissionRepoUserMock{},
 	}
 
-	user, isNewUser, err := service.LoginWithGoogle(context.Background(), dtouser.GoogleLogin{IDToken: "token"}, dtouser.LoginMetadata{IP: "127.0.0.1", UserAgent: "test-agent"}, true)
+	user, isNewUser, err := service.LoginWithOIDC(context.Background(), "google", identity, dtouser.LoginMetadata{IP: "127.0.0.1", UserAgent: "test-agent"}, true)
 	if err != nil {
 		t.Fatalf("expected success, got %v", err)
 	}
@@ -698,27 +686,17 @@ func TestLoginWithGoogleCreatesNewViewerUser(t *testing.T) {
 		t.Fatalf("expected viewer role, got %s", user.Role)
 	}
 	if userRepo.user.Password == "" {
-		t.Fatal("expected generated password hash for google user")
+		t.Fatal("expected generated password hash for OIDC user")
 	}
 }
 
-func TestLoginWithGoogleRejectsNewUserWhenPublicRegistrationDisabled(t *testing.T) {
-	originalVerifier := googleIDTokenVerifier
-	googleIDTokenVerifier = func(_ context.Context, idToken string, _ []string) (googleTokenInfo, error) {
-		return googleTokenInfo{
-			Email:         "new.user@example.com",
-			EmailVerified: "true",
-			Subject:       "google-sub-3",
-			Name:          "new user",
-			Audience:      "client-id",
-		}, nil
-	}
-	defer func() { googleIDTokenVerifier = originalVerifier }()
-
+func TestLoginWithOIDCRejectsNewUserWhenPublicRegistrationDisabled(t *testing.T) {
+	identity := oidcIdentity(oidcTestIssuer, "google-sub-3", "new.user@example.com", true)
 	userRepo := &userRepoMock{emailErr: domainuser.ErrNotFound}
 	service := &Service{PasswordPolicy: legacyTestPolicy(),
 		Tokens:        testUserTokens(t),
 		UserRepo:      userRepo,
+		Credentials:   &oidcCredentialsMock{},
 		BlacklistRepo: &authRepoMock{},
 		RoleRepo: &roleRepoUserMock{roles: map[string]domainrole.Role{
 			domainuser.RoleViewer: {ID: "role-viewer", Name: domainuser.RoleViewer},
@@ -726,9 +704,10 @@ func TestLoginWithGoogleRejectsNewUserWhenPublicRegistrationDisabled(t *testing.
 		PermissionRepo: &permissionRepoUserMock{},
 	}
 
-	_, _, err := service.LoginWithGoogle(
+	_, _, err := service.LoginWithOIDC(
 		context.Background(),
-		dtouser.GoogleLogin{IDToken: "token"},
+		"google",
+		identity,
 		dtouser.LoginMetadata{IP: "127.0.0.1", UserAgent: "test-agent"},
 		false,
 	)
@@ -1124,20 +1103,13 @@ func TestAdminCreateUserDoesNotRequireAssignRoleForConfiguredDefaultRole(t *test
 	}
 }
 
-func TestLoginWithGooglePassesConfiguredClientIDsAndDefaultRole(t *testing.T) {
-	var gotIDs []string
-	originalVerifier := googleIDTokenVerifier
-	googleIDTokenVerifier = func(_ context.Context, _ string, clientIDs []string) (googleTokenInfo, error) {
-		gotIDs = clientIDs
-		return googleTokenInfo{Email: "new@example.com", EmailVerified: "true", Subject: "google-sub-2", Name: "New User", Audience: "client-a"}, nil
-	}
-	defer func() { googleIDTokenVerifier = originalVerifier }()
-
+func TestLoginWithOIDCRegistrationUsesConfiguredDefaultRole(t *testing.T) {
+	identity := oidcIdentity(oidcTestIssuer, "google-sub-2", "new@example.com", true)
 	service := &Service{PasswordPolicy: legacyTestPolicy(),
-		Tokens:          testUserTokens(t),
-		DefaultRole:     "member",
-		GoogleClientIDs: []string{"client-a", "client-b"},
-		UserRepo:        &userRepoMock{emailErr: domainuser.ErrNotFound},
+		Tokens:      testUserTokens(t),
+		DefaultRole: "member",
+		Credentials: &oidcCredentialsMock{},
+		UserRepo:    &userRepoMock{emailErr: domainuser.ErrNotFound},
 		RoleRepo: &roleRepoUserMock{roles: map[string]domainrole.Role{
 			"member": {ID: "role-member", Name: "member"},
 		}},
@@ -1145,15 +1117,12 @@ func TestLoginWithGooglePassesConfiguredClientIDsAndDefaultRole(t *testing.T) {
 		PermissionRepo: &permissionRepoUserMock{},
 	}
 
-	user, isNew, err := service.LoginWithGoogle(context.Background(), dtouser.GoogleLogin{IDToken: "token"}, dtouser.LoginMetadata{}, true)
+	user, isNew, err := service.LoginWithOIDC(context.Background(), "google", identity, dtouser.LoginMetadata{}, true)
 	if err != nil || !isNew {
 		t.Fatalf("expected new user, got isNew=%v err=%v", isNew, err)
 	}
 	if user.Role != "member" {
-		t.Fatalf("expected configured default role for google signup, got %q", user.Role)
-	}
-	if len(gotIDs) != 2 || gotIDs[0] != "client-a" || gotIDs[1] != "client-b" {
-		t.Fatalf("expected configured client ids to reach the verifier, got %v", gotIDs)
+		t.Fatalf("expected configured default role for OIDC signup, got %q", user.Role)
 	}
 }
 

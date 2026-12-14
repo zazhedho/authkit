@@ -63,7 +63,7 @@ func TestUnverifiedLoginCreatesNoTokenOrSession(t *testing.T) {
 	sessions := servicesession.NewService(repositorysession.NewRepository(client), time.Hour)
 	svc := serviceuser.NewService(users, &memBlacklist{seen: map[string]bool{}}, noRoles{}, noPermissions{}, serviceuser.Options{Tokens: tokens})
 	audit := &loginAudit{}
-	h := httpuser.New(svc, sessions, nil, audit, httpuser.Options{Tokens: tokens, AppConfigService: verificationEnabled{}, Settings: httpuser.Settings{RequireVerifiedEmail: true}})
+	h := httpuser.New(&oidcLoginAdapter{Service: svc, verifiers: map[string]oidcVerifier{}}, sessions, nil, audit, httpuser.Options{Tokens: tokens, AppConfigService: verificationEnabled{}, Settings: httpuser.Settings{RequireVerifiedEmail: true}})
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
 	r.POST("/login", h.Login)

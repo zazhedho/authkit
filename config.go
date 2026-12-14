@@ -36,6 +36,8 @@ type MFAConfig = config.MFAConfig
 
 type VerificationConfig = config.VerificationConfig
 
+type OIDCProvider = config.OIDCProvider
+
 type LoginLimit = config.LoginLimit
 
 type RateLimit = config.RateLimit
