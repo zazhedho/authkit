@@ -206,7 +206,8 @@ type hibpChecker struct {
 }
 
 func (h hibpChecker) Check(ctx context.Context, password string) (bool, error) {
-	sum := sha1.Sum([]byte(password)) // NOSONAR go:S4790 SHA-1 is required by the HIBP range API and only a 5-char prefix leaves the process #nosec G401
+	// #nosec G401 -- HIBP range API requires SHA-1.
+	sum := sha1.Sum([]byte(password)) // NOSONAR go:S4790 SHA-1 is required by the HIBP range API and only a 5-char prefix leaves the process
 	hash := strings.ToUpper(hex.EncodeToString(sum[:]))
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, h.endpoint+hash[:5], nil)
 	if err != nil {
