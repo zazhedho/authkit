@@ -194,13 +194,15 @@ Set `Verification.RequireVerifiedEmail` or `REQUIRE_VERIFIED_EMAIL=true` to requ
 
 ### OIDC login
 
-`Config.OIDC` is an allow-list. Each provider has a lowercase `Name`, exact HTTPS `Issuer`, one or more `ClientIDs`, optional `Algs`, and optional `HostedDomain`. Empty `Algs` defaults to `RS256`; supported algorithms are `RS256` and `ES256`.
+`Config.OIDC` is an allow-list. Each provider has a lowercase `Name`, exact HTTPS `Issuer`, one or more `ClientIDs`, optional `Algs`, optional `HostedDomain`, and optional `LinkByEmail` (default `true`). Empty `Algs` defaults to `RS256`; supported algorithms are `RS256` and `ES256`.
 
 `OIDC_PROVIDERS` accepts a JSON array with lowercase keys:
 
 ```json
-[{"name":"work-id","issuer":"https://id.example.test","client_ids":["client-a"],"algs":["RS256"],"hosted_domain":""}]
+[{"name":"work-id","issuer":"https://id.example.test","client_ids":["client-a"],"algs":["RS256"],"hosted_domain":"","link_by_email":false}]
 ```
+
+Set `link_by_email` to `false` for providers whose email ownership you do not fully control. A verified matching email will not link an unlinked identity to an existing account; the user must sign in with that account's existing method. Omit the key to keep the current linking behavior.
 
 Invalid JSON or provider configuration fails startup. Generate a fresh nonce in the client login flow and send it with the ID token. The nonce is required and must match the token claim. The host application owns the authorization-code flow; authkit verifies the ID token.
 
@@ -560,7 +562,7 @@ With MFA enabled, enrolled users need a fresh AAL 2 session for `PUT /user/chang
 | `PasswordPolicy.Checker` | none | HIBP | no |
 | `ReservedUsernames` | — | none | no |
 | `DefaultRole` | none | `viewer` | no (not `superadmin` or `admin`) |
-| `OIDC` | `OIDC_PROVIDERS` (JSON array) | empty | no |
+| `OIDC` | `OIDC_PROVIDERS` (JSON array; optional `link_by_email`, default true) | empty | no |
 | `GoogleClientIDs` | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_IDS` (comma list) | none (implicit Google provider off) | no |
 | `EmailAppName` | `AUTH_EMAIL_APP_NAME` | `AppName` | no |
 | `PermissionCacheTTL` | `PERMISSION_CACHE_TTL`, `PERMISSION_CACHE_TTL_SECONDS` | 300s | no |

@@ -16,6 +16,7 @@ var (
 	ErrOIDCTokenInvalid           = errors.New("invalid OIDC token")
 	ErrOIDCEmailMissing           = errors.New("OIDC account email is not available")
 	ErrOIDCEmailUnverified        = errors.New("OIDC account email is not verified")
+	ErrOIDCLinkNotAllowed         = errors.New("OIDC account linking is not allowed")
 	ErrPublicRegistrationDisabled = errors.New("public registration is currently disabled")
 )
 

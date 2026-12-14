@@ -195,12 +195,14 @@ func Wire(cfg config.Config) (*Core, error) {
 		return nil, fmt.Errorf("authkit: OIDC providers: %w", err)
 	}
 	verifiers := make(map[string]oidcVerifier, len(providers))
+	linkByEmail := make(map[string]bool, len(providers))
 	for _, provider := range providers {
 		verifier, err := oidc.NewVerifier(oidcProviderForVerifier(provider), oidcHTTPClient())
 		if err != nil {
 			return nil, fmt.Errorf("authkit: OIDC provider %q: %w", provider.Name, err)
 		}
 		verifiers[provider.Name] = verifier
+		linkByEmail[provider.Name] = provider.LinkByEmail == nil || *provider.LinkByEmail
 	}
 	var replayStore oidcReplayStore
 	if cfg.Redis != nil {
@@ -208,7 +210,7 @@ func Wire(cfg config.Config) (*Core, error) {
 	} else if len(providers) != 0 {
 		log.Printf("WARNING: OIDC replay protection is disabled because Redis is not configured")
 	}
-	oidcUserSvc := &oidcLoginAdapter{Service: userSvc, verifiers: verifiers, replayStore: replayStore}
+	oidcUserSvc := &oidcLoginAdapter{Service: userSvc, verifiers: verifiers, linkByEmail: linkByEmail, replayStore: replayStore}
 
 	// One cache serves permission sets and auth states.
 	cache := cachepermission.New(cfg.Redis)

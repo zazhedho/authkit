@@ -217,6 +217,8 @@ type OIDCProvider alias struct
 	tag Algs json:"algs"
 	field HostedDomain string
 	tag HostedDomain json:"hosted_domain"
+	field LinkByEmail *bool
+	tag LinkByEmail json:"link_by_email"
 type OTPConfig alias struct
 	field TTL time.Duration
 	field MaxAttempts int

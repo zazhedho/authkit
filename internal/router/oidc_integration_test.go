@@ -45,13 +45,20 @@ func TestAssembledOIDCLogin(t *testing.T) {
 	t.Cleanup(func() { oidcHTTPClient = previousClient })
 	mr, redisClient := newMiniRedis(t)
 	mfaKey := base64.StdEncoding.EncodeToString([]byte(strings.Repeat("k", 32)))
+	linkByEmail := false
 	core, driver := newCore(t, func(cfg *config.Config) {
-		cfg.OIDC = []config.OIDCProvider{{Name: "work-id", Issuer: provider.URL, ClientIDs: []string{"client-a"}}}
+		cfg.OIDC = []config.OIDCProvider{{Name: "work-id", Issuer: provider.URL, ClientIDs: []string{"client-a"}, LinkByEmail: &linkByEmail}}
 		cfg.Redis = redisClient
 		cfg.MFA = config.MFAConfig{Enabled: true, Issuer: "authkit-test", Keys: map[string]string{"active": mfaKey}, CurrentKeyID: "active"}
 		cfg.Flags.PublicRegistration = "test.public_registration"
 	})
 	engine := mountedEngine(t, core)
+	driver.AddUser(testutil.User{ID: "local-user", Name: "Local User", Email: "existing@example.test", Role: "viewer"})
+	localToken := assembledOIDCTokenAt(t, key, provider.URL, "sub-local", "existing@example.test", "nonce-local", time.Now().Add(-time.Second).Truncate(time.Second))
+	localLogin, _ := doJSON(engine, http.MethodPost, "/api/user/oidc/work-id/login", "", oidcLoginBody(localToken, "nonce-local"))
+	if localLogin.Code != http.StatusConflict || !strings.Contains(localLogin.Body.String(), "Account already exists. Sign in with your existing method.") {
+		t.Fatalf("existing local account login: %d %s", localLogin.Code, localLogin.Body.String())
+	}
 
 	firstIssuedAt := time.Now().Add(-2 * time.Second).Truncate(time.Second)
 	firstToken := assembledOIDCTokenAt(t, key, provider.URL, "sub-1", "jane@example.test", "nonce-1", firstIssuedAt)

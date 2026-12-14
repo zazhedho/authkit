@@ -20,6 +20,19 @@ func TestFromEnvReadsOIDCProviders(t *testing.T) {
 	}
 }
 
+func TestFromEnvReadsOIDCLinkByEmailFalse(t *testing.T) {
+	clearLegacyEnv(t)
+	t.Setenv("OIDC_PROVIDERS", `[{"name":"work-id","issuer":"https://id.example.test","client_ids":["client-a"],"link_by_email":false}]`)
+
+	cfg, err := FromEnv()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.OIDC) != 1 || cfg.OIDC[0].LinkByEmail == nil || *cfg.OIDC[0].LinkByEmail {
+		t.Fatalf("OIDC link_by_email = %#v, want explicit false", cfg.OIDC)
+	}
+}
+
 func TestFromEnvRejectsInvalidOIDCProvidersJSON(t *testing.T) {
 	for _, raw := range []string{"", "   ", "{", "null", `{ "name": "work-id" }`, `["work-id"]`} {
 		t.Run(raw, func(t *testing.T) {
@@ -118,5 +131,8 @@ func TestResolvedOIDCProvidersAddsImplicitGoogle(t *testing.T) {
 	want := []OIDCProvider{{Name: "google", Issuer: "https://accounts.google.com", ClientIDs: []string{"client-a", "client-b"}, Algs: []string{"RS256"}}}
 	if !reflect.DeepEqual(providers, want) {
 		t.Fatalf("providers = %#v, want %#v", providers, want)
+	}
+	if providers[0].LinkByEmail != nil {
+		t.Fatalf("implicit Google link_by_email = %v, want nil default", *providers[0].LinkByEmail)
 	}
 }

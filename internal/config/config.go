@@ -71,6 +71,7 @@ type OIDCProvider struct {
 	ClientIDs    []string `json:"client_ids"`
 	Algs         []string `json:"algs"`
 	HostedDomain string   `json:"hosted_domain"`
+	LinkByEmail  *bool    `json:"link_by_email"`
 }
 
 // LoginLimit configures login attempt limiting.

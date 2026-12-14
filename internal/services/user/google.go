@@ -16,7 +16,8 @@ import (
 	serviceshared "github.com/zazhedho/authkit/internal/services/shared"
 )
 
-func (s *Service) LoginWithOIDC(ctx context.Context, provider string, identity OIDCIdentity, metadata dtouser.LoginMetadata, allowRegistration bool) (domainuser.Users, bool, error) {
+func (s *Service) LoginWithOIDC(ctx context.Context, provider string, identity OIDCIdentity, metadata dtouser.LoginMetadata, allowRegistration bool, linkByEmail ...bool) (domainuser.Users, bool, error) {
+	allowEmailLink := len(linkByEmail) == 0 || linkByEmail[0]
 	provider = strings.TrimSpace(provider)
 	if provider == "" || identity.Issuer == "" || strings.TrimSpace(identity.Issuer) != identity.Issuer || strings.Contains(identity.Issuer, "|") || strings.TrimSpace(identity.Subject) == "" {
 		return domainuser.Users{}, false, domainuser.ErrOIDCTokenInvalid
@@ -53,12 +54,15 @@ func (s *Service) LoginWithOIDC(ctx context.Context, provider string, identity O
 		return domainuser.Users{}, false, err
 	}
 	if err == nil && existing.ID != "" {
+		if !allowEmailLink {
+			return domainuser.Users{}, false, domainuser.ErrOIDCLinkNotAllowed
+		}
 		return s.linkOIDCAccount(ctx, existing, provider, identity, metadata)
 	}
 	if !allowRegistration || !s.oidcRegistrationAllowed(ctx, email) {
 		return domainuser.Users{}, false, domainuser.ErrPublicRegistrationDisabled
 	}
-	return s.registerOIDCUser(ctx, provider, identity, email, metadata)
+	return s.registerOIDCUser(ctx, provider, identity, email, metadata, allowEmailLink)
 }
 
 func (s *Service) loginLinkedOIDC(ctx context.Context, provider string, identity OIDCIdentity, metadata dtouser.LoginMetadata, credential domaincredential.Credential) (domainuser.Users, bool, error) {
@@ -145,7 +149,7 @@ func (s *Service) linkOIDCAccount(ctx context.Context, existing domainuser.Users
 	return user, created, nil
 }
 
-func (s *Service) registerOIDCUser(ctx context.Context, provider string, identity OIDCIdentity, email string, metadata dtouser.LoginMetadata) (domainuser.Users, bool, error) {
+func (s *Service) registerOIDCUser(ctx context.Context, provider string, identity OIDCIdentity, email string, metadata dtouser.LoginMetadata, allowEmailLink bool) (domainuser.Users, bool, error) {
 	roleName := s.defaultRole()
 	roleID, ok := findRoleIDByName(ctx, s.RoleRepo, roleName)
 	if !ok {
@@ -185,6 +189,9 @@ func (s *Service) registerOIDCUser(ctx context.Context, provider string, identit
 		if errors.Is(err, domainuser.ErrDuplicate) {
 			existing, lookupErr := s.UserRepo.GetByEmail(ctx, email)
 			if lookupErr == nil && existing.ID != "" {
+				if !allowEmailLink {
+					return domainuser.Users{}, false, domainuser.ErrOIDCLinkNotAllowed
+				}
 				return s.linkOIDCAccount(ctx, existing, provider, identity, metadata)
 			}
 			if lookupErr != nil && !errors.Is(lookupErr, domainuser.ErrNotFound) {

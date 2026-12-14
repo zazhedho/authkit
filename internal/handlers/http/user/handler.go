@@ -508,7 +508,7 @@ func (h *Handler) loginWithOIDC(ctx *gin.Context, provider string) {
 			statusCode = http.StatusUnauthorized
 		case errors.Is(err, domainuser.ErrPublicRegistrationDisabled):
 			statusCode = http.StatusForbidden
-		case errors.Is(err, domainuser.ErrDuplicate):
+		case errors.Is(err, domainuser.ErrDuplicate), errors.Is(err, domainuser.ErrOIDCLinkNotAllowed):
 			statusCode = http.StatusConflict
 		}
 
@@ -530,6 +530,8 @@ func (h *Handler) loginWithOIDC(ctx *gin.Context, provider string) {
 			res = gokit.Forbidden(logID, publicRegistrationDisabledMessage)
 		case errors.Is(err, domainuser.ErrDuplicate):
 			res = gokit.ErrorResponse(statusCode, gokit.MsgExists, logID, "account already exists.")
+		case errors.Is(err, domainuser.ErrOIDCLinkNotAllowed):
+			res = gokit.ErrorResponse(statusCode, gokit.MsgExists, logID, "Account already exists. Sign in with your existing method.")
 		}
 		ctx.JSON(statusCode, res)
 		return

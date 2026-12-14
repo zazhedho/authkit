@@ -185,6 +185,59 @@ func TestOIDCLinkedIdentityLogsInAfterEmailChangesAndBecomesUnverified(t *testin
 	}
 }
 
+func TestOIDCLinkByEmailDisabledDoesNotMutateExistingAccount(t *testing.T) {
+	identity := oidcIdentity(oidcTestIssuer, "sub-unlinked", "jane@example.com", true)
+	credentials := &oidcCredentialsMock{}
+	local := domainuser.Users{ID: "u1", Name: "Jane", Email: "jane@example.com", Role: "viewer"}
+	repo := &userRepoMock{emailUser: local}
+	svc, revoker := oidcService(t, repo, credentials)
+
+	_, created, err := svc.LoginWithOIDC(context.Background(), "work-id", identity, dtouser.LoginMetadata{}, true, false)
+	if !errors.Is(err, domainuser.ErrOIDCLinkNotAllowed) || created {
+		t.Fatalf("created=%v err=%v, want ErrOIDCLinkNotAllowed", created, err)
+	}
+	if len(repo.fields) != 0 || repo.revoked || len(revoker.userIDs) != 0 || credentials.createCalls != 0 || credentials.count() != 0 {
+		t.Fatalf("link changed account: fields=%v revoked=%v sessions=%v credentialCalls=%d credentials=%d", repo.fields, repo.revoked, revoker.userIDs, credentials.createCalls, credentials.count())
+	}
+}
+
+func TestOIDCLinkByEmailDisabledAllowsRegistrationAndLinkedLogin(t *testing.T) {
+	t.Run("unknown email registers", func(t *testing.T) {
+		identity := oidcIdentity(oidcTestIssuer, "sub-new", "new@example.com", true)
+		repo := &userRepoMock{}
+		credentials := &oidcCredentialsMock{}
+		svc, _ := oidcService(t, repo, credentials)
+		user, created, err := svc.LoginWithOIDC(context.Background(), "work-id", identity, dtouser.LoginMetadata{}, true, false)
+		if err != nil || !created || user.Email != "new@example.com" || credentials.createCalls != 1 {
+			t.Fatalf("user=%+v created=%v calls=%d err=%v", user, created, credentials.createCalls, err)
+		}
+	})
+
+	t.Run("linked identity logs in", func(t *testing.T) {
+		identity := oidcIdentity(oidcTestIssuer, "sub-linked", "changed@example.com", true)
+		credentials := &oidcCredentialsMock{}
+		credentials.seed(oidcCredential("u1", identity.Issuer, identity.Subject))
+		repo := &userRepoMock{user: domainuser.Users{ID: "u1", Email: "jane@example.com", Role: "viewer"}}
+		svc, _ := oidcService(t, repo, credentials)
+		user, created, err := svc.LoginWithOIDC(context.Background(), "work-id", identity, dtouser.LoginMetadata{}, false, false)
+		if err != nil || created || user.ID != "u1" {
+			t.Fatalf("user=%+v created=%v err=%v", user, created, err)
+		}
+	})
+}
+
+func TestOIDCLinkByEmailDefaultsToTrue(t *testing.T) {
+	identity := oidcIdentity(oidcTestIssuer, "sub-default", "jane@example.com", true)
+	verifiedAt := time.Now()
+	repo := &userRepoMock{emailUser: domainuser.Users{ID: "u1", Name: "Jane", Email: "jane@example.com", Role: "viewer", EmailVerifiedAt: &verifiedAt}}
+	credentials := &oidcCredentialsMock{}
+	svc, _ := oidcService(t, repo, credentials)
+	user, created, err := svc.LoginWithOIDC(context.Background(), "google", identity, dtouser.LoginMetadata{}, true)
+	if err != nil || created || user.ID != "u1" || credentials.createCalls != 1 {
+		t.Fatalf("user=%+v created=%v credentialCalls=%d err=%v", user, created, credentials.createCalls, err)
+	}
+}
+
 func TestOIDCLinkedIdentityVerifiesOnlyMatchingProviderVerifiedEmail(t *testing.T) {
 	for _, tc := range []struct {
 		name, userEmail, identityEmail string
@@ -716,5 +769,39 @@ func TestOIDCRejectsMalformedIssuerOrSubject(t *testing.T) {
 				t.Fatal("credential created for malformed identity")
 			}
 		})
+	}
+}
+
+// duplicateOnStoreRepo hides the local account from the first lookup and then
+// reports it as a duplicate, as a concurrent registration would.
+type duplicateOnStoreRepo struct {
+	*userRepoMock
+	existing domainuser.Users
+	lookups  int
+}
+
+func (r *duplicateOnStoreRepo) GetByEmail(context.Context, string) (domainuser.Users, error) {
+	r.lookups++
+	if r.lookups == 1 {
+		return domainuser.Users{}, domainuser.ErrNotFound
+	}
+	return r.existing, nil
+}
+
+func (r *duplicateOnStoreRepo) Store(context.Context, domainuser.Users) error {
+	return domainuser.ErrDuplicate
+}
+
+func TestOIDCRegistrationRaceDoesNotLinkWhenEmailLinkingIsOff(t *testing.T) {
+	identity := oidcIdentity(oidcTestIssuer, "sub-race", "jane@example.com", true)
+	credentials := &oidcCredentialsMock{}
+	repo := &duplicateOnStoreRepo{userRepoMock: &userRepoMock{}, existing: domainuser.Users{ID: "u1", Email: "jane@example.com"}}
+	svc, _ := oidcService(t, repo, credentials)
+	_, _, err := svc.LoginWithOIDC(context.Background(), "google", identity, dtouser.LoginMetadata{}, true, false)
+	if !errors.Is(err, domainuser.ErrOIDCLinkNotAllowed) {
+		t.Fatalf("err = %v, want ErrOIDCLinkNotAllowed", err)
+	}
+	if credentials.createCalls != 0 {
+		t.Fatal("identity was linked after the registration race")
 	}
 }

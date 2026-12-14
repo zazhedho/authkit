@@ -1049,6 +1049,7 @@ func TestOIDCLoginMapsErrors(t *testing.T) {
 		{name: "email unverified", err: domainuser.ErrOIDCEmailUnverified, want: http.StatusUnauthorized},
 		{name: "registration disabled", err: domainuser.ErrPublicRegistrationDisabled, want: http.StatusForbidden},
 		{name: "credential conflict", err: domainuser.ErrDuplicate, want: http.StatusConflict},
+		{name: "email linking disabled", err: domainuser.ErrOIDCLinkNotAllowed, want: http.StatusConflict},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			handler := New(&userServiceTestDouble{oidcErr: tc.err}, nil, nil, nil, testHandlerOptions())
@@ -1057,6 +1058,9 @@ func TestOIDCLoginMapsErrors(t *testing.T) {
 			handler.OIDCLogin(ctx)
 			assertUserHandlerStatus(t, rec, tc.want)
 			if errors.Is(tc.err, domainuser.ErrOIDCTokenInvalid) && !strings.Contains(rec.Body.String(), "Invalid OIDC token.") {
+				t.Fatalf("response = %s", rec.Body.String())
+			}
+			if errors.Is(tc.err, domainuser.ErrOIDCLinkNotAllowed) && !strings.Contains(rec.Body.String(), "Account already exists. Sign in with your existing method.") {
 				t.Fatalf("response = %s", rec.Body.String())
 			}
 		})

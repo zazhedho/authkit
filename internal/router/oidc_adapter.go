@@ -17,6 +17,7 @@ var oidcHTTPClient = func() *http.Client { return &http.Client{} }
 type oidcLoginAdapter struct {
 	*serviceuser.Service
 	verifiers   map[string]oidcVerifier
+	linkByEmail map[string]bool
 	replayStore oidcReplayStore
 }
 
@@ -41,7 +42,8 @@ func (a *oidcLoginAdapter) LoginWithOIDCToken(ctx context.Context, provider, idT
 			return domainuser.Users{}, false, domainuser.ErrOIDCTokenInvalid
 		}
 	}
-	return a.LoginWithOIDC(ctx, provider, serviceIdentityFromOIDC(identity), metadata, allowRegistration)
+	// wire sets an entry for every verifier, so a missing one fails closed.
+	return a.LoginWithOIDC(ctx, provider, serviceIdentityFromOIDC(identity), metadata, allowRegistration, a.linkByEmail[provider])
 }
 
 func mapOIDCVerifierError(err error) error {
