@@ -29,7 +29,7 @@ func (r *replacementOTPRepo) IncrementAttempts(context.Context, string, time.Dur
 	return 2, nil
 }
 
-func (r *replacementOTPRepo) SetOTP(_ context.Context, _ string, hash string, _ time.Duration) error {
+func (r *replacementOTPRepo) SetOTP(_ context.Context, _, hash string, _ time.Duration) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.hash = hash
@@ -92,7 +92,7 @@ func (r *concurrentOTPRepo) DeleteOTP(context.Context, string) error {
 	r.hash = ""
 	return nil
 }
-func (r *concurrentOTPRepo) ConsumeOTP(_ context.Context, _ string, hash string) (bool, error) {
+func (r *concurrentOTPRepo) ConsumeOTP(_ context.Context, _, hash string) (bool, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.hash != hash {

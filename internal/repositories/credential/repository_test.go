@@ -116,31 +116,36 @@ func TestCredentialLockedAndMissingTransitions(t *testing.T) {
 	for _, operation := range []string{"failure", "reset"} {
 		for _, exists := range []bool{true, false} {
 			t.Run(fmt.Sprintf("%s/exists=%t", operation, exists), func(t *testing.T) {
-				db, mock := testutil.NewMockDB(t)
-				mock.ExpectQuery(`UPDATE user_credentials SET failed_attempts.*RETURNING`).WillReturnRows(sqlmock.NewRows([]string{"id"}))
-				rows := sqlmock.NewRows([]string{"id"})
-				if exists {
-					rows.AddRow("id")
-				}
-				mock.ExpectQuery(`SELECT .* FROM user_credentials WHERE id`).WithArgs("id").WillReturnRows(rows)
-				repo := NewRepository(db)
-				var err error
-				if operation == "failure" {
-					_, _, err = repo.RecordFailure(t.Context(), "id")
-				} else {
-					err = repo.ResetAttempts(t.Context(), "id")
-				}
-				if exists && (!errors.Is(err, domaincredential.ErrCredentialLocked) || strings.Contains(strings.ToLower(err.Error()), "sql")) {
-					t.Fatalf("locked error = %v", err)
-				}
-				if !exists && !errors.Is(err, gorm.ErrRecordNotFound) {
-					t.Fatalf("missing error = %v", err)
-				}
-				if err := mock.ExpectationsWereMet(); err != nil {
-					t.Fatal(err)
-				}
+				assertCredentialLockedOrMissingTransition(t, operation, exists)
 			})
 		}
+	}
+}
+
+func assertCredentialLockedOrMissingTransition(t *testing.T, operation string, exists bool) {
+	t.Helper()
+	db, mock := testutil.NewMockDB(t)
+	mock.ExpectQuery(`UPDATE user_credentials SET failed_attempts.*RETURNING`).WillReturnRows(sqlmock.NewRows([]string{"id"}))
+	rows := sqlmock.NewRows([]string{"id"})
+	if exists {
+		rows.AddRow("id")
+	}
+	mock.ExpectQuery(`SELECT .* FROM user_credentials WHERE id`).WithArgs("id").WillReturnRows(rows)
+	repo := NewRepository(db)
+	var err error
+	if operation == "failure" {
+		_, _, err = repo.RecordFailure(t.Context(), "id")
+	} else {
+		err = repo.ResetAttempts(t.Context(), "id")
+	}
+	if exists && (!errors.Is(err, domaincredential.ErrCredentialLocked) || strings.Contains(strings.ToLower(err.Error()), "sql")) {
+		t.Fatalf("locked error = %v", err)
+	}
+	if !exists && !errors.Is(err, gorm.ErrRecordNotFound) {
+		t.Fatalf("missing error = %v", err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
 	}
 }
 
