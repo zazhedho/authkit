@@ -14,7 +14,7 @@ require (
 	github.com/redis/go-redis/v9 v9.24.1
 	github.com/zazhedho/gokit v0.5.0
 	github.com/zazhedho/logus v0.3.0
-	golang.org/x/crypto v0.61.0
+	golang.org/x/crypto v0.62.0
 	golang.org/x/text v0.45.0
 	gorm.io/driver/postgres v1.6.3
 	gorm.io/gorm v1.31.2
